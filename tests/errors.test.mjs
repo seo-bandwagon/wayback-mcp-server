@@ -41,6 +41,23 @@ test('compare reports a block the same way', async () => {
   assert.equal(error.code, 'BLOCKED');
 });
 
+test('research stops at the first block and says so', async () => {
+  const cdx = JSON.stringify([
+    ['urlkey', 'timestamp', 'original', 'mimetype', 'statuscode', 'digest'],
+    ...['a', 'b', 'c'].map((x) => [`com,example)/${x}`, TS, `http://example.com/${x}`, 'text/html', '200', x])
+  ]);
+  let captures = 0;
+  const s = setup(() => { throw new Error('unused'); });
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/cdx/')) return new Response(cdx, { status: 200 });
+    captures++;
+    return new Response(BLOCK_PAGE, { status: 429 });
+  };
+  const r = await s.run('wayback_research_domain', { domain: 'example.com' });
+  assert.equal(captures, 1);
+  assert.match(r.notes.join(' '), /suspected bot traffic/);
+});
+
 test('an ordinary 429 is retried, then reported as RATE_LIMITED', async () => {
   const s = setup(() => new Response('slow down', { status: 429 }));
   const { error } = await content(s);

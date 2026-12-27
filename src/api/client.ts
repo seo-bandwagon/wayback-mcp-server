@@ -144,13 +144,16 @@ export class WaybackClient {
   }
 
   /**
-   * Fetch with proper User-Agent header
+   * Fetch with proper User-Agent header per Internet Archive requirements
+   * See: https://archive.org/developers/bots.html
    */
   async fetch(url: string, options: RequestInit = {}): Promise<Response> {
     const response = await fetch(url, {
       ...options,
       headers: {
-        'User-Agent': 'WaybackMCP/1.0 (SEO Analysis Tool; MCP Server)',
+        // User-Agent format: ToolName/Version (description; contact)
+        // Per IA requirements: include tool name, version, and purpose
+        'User-Agent': 'wayback-mcp-server/1.1.1 (MCP Server for Claude; SEO research; https://github.com/seo-bandwagon/wayback-mcp-server)',
         'Accept': 'application/json, text/html, */*',
         ...options.headers
       }
