@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Node.js 20.18.1 or newer is required; the HTML parser never loaded on Node 18
+
 ### Fixed
 
 - Failed requests no longer report `[object Object]`; every error has a readable message

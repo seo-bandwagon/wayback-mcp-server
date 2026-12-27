@@ -155,7 +155,7 @@ The server implements conservative rate limiting to respect archive.org:
 
 ## Requirements
 
-- Node.js >= 18.0.0
+- Node.js >= 20.18.1
 
 ## Related Projects
 
