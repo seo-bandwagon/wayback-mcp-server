@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Failed requests no longer report `[object Object]`; every error has a readable message
+  - A Wayback Machine bot-traffic block returns `BLOCKED` at once, with no retries
+  - A rate limit that outlasts the retries returns `RATE_LIMITED`
+- `Retry-After` is honored, up to 60 seconds; a longer one is reported instead of retried early
+
 ## [1.1.1] - 2026-01-30
 
 ### Fixed

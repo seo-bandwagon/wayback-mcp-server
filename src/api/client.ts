@@ -3,6 +3,21 @@ import { Cache } from '../cache/cache.js';
 import { WaybackApiError, ERROR_CODES } from '../types/index.js';
 import type { WaybackConfig } from '../types/index.js';
 
+// Longest Retry-After we wait out inside a tool call
+const MAX_RETRY_AFTER_MS = 60 * 1000;
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    statusText: string,
+    readonly retryAfterMs: number | null,
+    readonly blocked: boolean
+  ) {
+    super(`HTTP error: ${status}${statusText ? ` ${statusText}` : ''}`);
+    this.name = 'HttpError';
+  }
+}
+
 export class WaybackClient {
   private rateLimiter: RateLimiter;
   private cache: Cache;
@@ -53,15 +68,39 @@ export class WaybackClient {
         lastError = error as Error;
 
         // Handle HTTP errors
-        if (this.isHttpError(error)) {
+        if (error instanceof HttpError) {
           const status = error.status;
+
+          // Flagged as bot traffic - retrying cannot help and adds to the traffic
+          if (error.blocked) {
+            throw new WaybackApiError({
+              code: ERROR_CODES.BLOCKED,
+              message: 'The Internet Archive is refusing this server\'s requests as suspected bot traffic. ' +
+                'Retrying will not help. The page can still be opened in a browser; to have the block ' +
+                'reviewed, email info@archive.org.',
+              details: { status }
+            });
+          }
 
           // Rate limit (429) or Service Unavailable (503) - wait and retry
           if (status === 429 || status === 503) {
-            const waitTime = Math.pow(2, attempt) * 2000;
-            console.error(`Rate limited/unavailable (${status}). Waiting ${waitTime}ms...`);
-            await this.sleep(waitTime);
-            continue;
+            const waitTime = error.retryAfterMs ?? Math.pow(2, attempt) * 2000;
+            if (attempt < maxRetries - 1 && waitTime <= MAX_RETRY_AFTER_MS) {
+              console.error(`Rate limited/unavailable (${status}). Waiting ${waitTime}ms...`);
+              await this.sleep(waitTime);
+              continue;
+            }
+
+            const when = error.retryAfterMs !== null
+              ? `in ${Math.ceil(error.retryAfterMs / 1000)} seconds`
+              : 'later';
+            throw new WaybackApiError({
+              code: status === 429 ? ERROR_CODES.RATE_LIMITED : ERROR_CODES.API_ERROR,
+              message: status === 429
+                ? `The Wayback Machine is rate limiting requests (HTTP 429). Try again ${when}.`
+                : `The Wayback Machine is temporarily unavailable (HTTP 503). Try again ${when}.`,
+              details: { status }
+            });
           }
 
           // Not found - no retry needed
@@ -118,7 +157,13 @@ export class WaybackClient {
     });
 
     if (!response.ok) {
-      throw { status: response.status, message: response.statusText };
+      const body = await response.text().catch(() => '');
+      throw new HttpError(
+        response.status,
+        response.statusText,
+        this.parseRetryAfter(response.headers.get('retry-after')),
+        response.status === 429 && /suspected abusive bot traffic/i.test(body)
+      );
     }
 
     return response;
@@ -166,8 +211,15 @@ export class WaybackClient {
     return `${this.SNAPSHOT_BASE}/${timestamp}id_/${url}`;
   }
 
-  private isHttpError(error: unknown): error is { status: number; message: string } {
-    return typeof error === 'object' && error !== null && 'status' in error;
+  /**
+   * Parse a Retry-After header (seconds or an HTTP date) to milliseconds
+   */
+  private parseRetryAfter(value: string | null): number | null {
+    if (!value) return null;
+    const ms = /^\d+$/.test(value.trim())
+      ? parseInt(value, 10) * 1000
+      : Date.parse(value) - Date.now();
+    return Number.isNaN(ms) ? null : Math.max(0, ms);
   }
 
   private sleep(ms: number): Promise<void> {
