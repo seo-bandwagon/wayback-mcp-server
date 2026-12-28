@@ -1,4 +1,5 @@
-import { WaybackApiError } from '../types/index.js';
+import { ZodError } from 'zod';
+import { WaybackApiError, ERROR_CODES } from '../types/index.js';
 
 /**
  * Turn any thrown value into a readable message, never "[object Object]"
@@ -35,6 +36,15 @@ export function formatError(error: unknown): { error: { code: string; message: s
     };
   }
 
+  if (error instanceof ZodError) {
+    return {
+      error: {
+        code: ERROR_CODES.INVALID_INPUT,
+        message: error.issues.map(i => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')
+      }
+    };
+  }
+
   if (error instanceof Error) {
     return {
       error: {
@@ -50,9 +60,4 @@ export function formatError(error: unknown): { error: { code: string; message: s
       message: describeError(error)
     }
   };
-}
-
-export function handleToolError(error: unknown): string {
-  const formatted = formatError(error);
-  return JSON.stringify(formatted, null, 2);
 }

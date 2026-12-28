@@ -1,6 +1,6 @@
 import type { WaybackClient } from './client.js';
 import { CACHE_TTL } from '../cache/cache.js';
-import { formatTimestamp } from '../utils/date.js';
+import { formatTimestamp, normalizeTimestamp } from '../utils/date.js';
 import { parseHtml, truncateText } from '../utils/html-parser.js';
 import { WaybackApiError, ERROR_CODES } from '../types/index.js';
 import type {
@@ -10,6 +10,11 @@ import type {
   ParsedContent
 } from '../types/index.js';
 
+interface Page {
+  html: string;
+  timestamp: string;  // of the capture served, which can differ from the one asked for
+}
+
 export class SnapshotsApi {
   private client: WaybackClient;
 
@@ -18,104 +23,75 @@ export class SnapshotsApi {
   }
 
   /**
-   * Fetch the content of a specific snapshot
+   * Fetch an archived page. Captures never change, so every tool shares one cached copy.
    */
-  async getSnapshotContent(params: SnapshotContentQuery): Promise<SnapshotContentResponse> {
+  async getPage(url: string, requested: string): Promise<Page> {
+    const timestamp = normalizeTimestamp(requested);
     const cache = this.client.getCache();
-    const cacheKey = cache.generateKey('content', {
-      url: params.url,
-      timestamp: params.timestamp,
-      extractMetadata: params.extractMetadata
-    });
+    const cacheKey = cache.generateKey('page', { url, timestamp });
+    const cached = cache.get<Page>(cacheKey);
+    if (cached) return cached;
 
-    // Check cache (only if not requesting raw HTML)
-    if (!params.includeRawHtml) {
-      const cached = cache.get<SnapshotContentResponse>(cacheKey);
-      if (cached) return cached;
-    }
-
-    // Build raw URL (without Wayback toolbar)
-    const snapshotUrl = this.client.getRawSnapshotUrl(params.timestamp, params.url);
-
-    // Fetch content - use fetchWithFinalUrl to get actual timestamp from redirect
-    let html: string;
-    let actualTimestamp = params.timestamp;
-    let statusCode = 200;
-
+    let reply: { text: string; finalUrl: string };
     try {
-      const result = await this.client.withRetry(async () => {
-        return this.client.fetchTextWithFinalUrl(snapshotUrl);
-      }, 'web/content');
-
-      html = result.text;
-
-      // Extract actual timestamp from final URL if redirected
-      // Wayback URLs follow pattern: /web/{timestamp}id_/{url} or /web/{timestamp}/{url}
-      const timestampMatch = result.finalUrl.match(/\/web\/(\d{14})(?:id_)?\//);
-      if (timestampMatch) {
-        actualTimestamp = timestampMatch[1];
-      }
+      reply = await this.client.get(this.client.getRawSnapshotUrl(timestamp, url), 'content');
     } catch (error) {
       if (error instanceof WaybackApiError && error.code === ERROR_CODES.NOT_FOUND) {
         throw new WaybackApiError({
           code: ERROR_CODES.NOT_FOUND,
-          message: `Snapshot not found for ${params.url} at ${params.timestamp}`
+          message: `Snapshot not found for ${url} at ${timestamp}`
         });
       }
       throw error;
     }
 
-    // Parse HTML if requested
-    let metadata: SnapshotMetadata | undefined;
-    let textContent: string | undefined;
+    // Wayback redirects to the closest capture: /web/{timestamp}id_/{url} or /web/{timestamp}/{url}
+    const served = reply.finalUrl.match(/\/web\/(\d{14})(?:id_)?\//);
+    const page: Page = { html: reply.text, timestamp: served ? served[1] : timestamp };
+    cache.set(cacheKey, page, CACHE_TTL.PAGE);
+    return page;
+  }
 
-    if (params.extractMetadata !== false) {
-      const parsed = parseHtml(html, params.url);
-      metadata = this.extractMetadata(parsed);
-      textContent = truncateText(parsed.textContent, params.maxContentLength || 50000);
-    }
+  /**
+   * Fetch the content of a specific snapshot
+   */
+  async getSnapshotContent(params: SnapshotContentQuery): Promise<SnapshotContentResponse> {
+    const { html, timestamp } = await this.getPage(params.url, params.timestamp);
 
     const response: SnapshotContentResponse = {
       url: params.url,
-      timestamp: actualTimestamp, // Use actual timestamp from redirect
-      formattedDate: formatTimestamp(actualTimestamp),
-      waybackUrl: this.client.getSnapshotUrl(actualTimestamp, params.url),
-      statusCode,
-      contentLength: html.length,
-      metadata,
-      textContent
+      timestamp,
+      formattedDate: formatTimestamp(timestamp),
+      waybackUrl: this.client.getSnapshotUrl(timestamp, params.url),
+      statusCode: 200,
+      contentLength: html.length
     };
 
-    // Add note if timestamp differs from requested
-    if (actualTimestamp !== params.timestamp) {
-      response.requestedTimestamp = params.timestamp;
-      response.note = `Closest snapshot found. Requested: ${params.timestamp}, Actual: ${actualTimestamp}`;
+    if (params.extractMetadata) {
+      const parsed = parseHtml(html, params.url);
+      response.metadata = this.extractMetadata(parsed);
+      response.textContent = truncateText(parsed.textContent, params.maxContentLength);
     }
 
-    // Include raw HTML if requested
+    // Add note if timestamp differs from requested
+    if (timestamp !== normalizeTimestamp(params.timestamp)) {
+      response.requestedTimestamp = params.timestamp;
+      response.note = `Closest snapshot found. Requested: ${params.timestamp}, Actual: ${timestamp}`;
+    }
+
     if (params.includeRawHtml) {
       response.rawHtml = html;
-    }
-
-    // Cache (only if not including raw HTML to save space)
-    if (!params.includeRawHtml) {
-      cache.set(cacheKey, response, CACHE_TTL.SNAPSHOT_CONTENT);
     }
 
     return response;
   }
 
   /**
-   * Get parsed content for a snapshot (full ParsedContent)
+   * Get parsed content for a snapshot, with the timestamp of the capture served
    */
-  async getParsedContent(url: string, timestamp: string): Promise<ParsedContent> {
-    const snapshotUrl = this.client.getRawSnapshotUrl(timestamp, url);
-
-    const html = await this.client.withRetry(async () => {
-      return this.client.fetchText(snapshotUrl);
-    }, 'web/content');
-
-    return parseHtml(html, url);
+  async getParsedContent(url: string, requested: string): Promise<ParsedContent & { timestamp: string }> {
+    const { html, timestamp } = await this.getPage(url, requested);
+    return { ...parseHtml(html, url), timestamp };
   }
 
   /**

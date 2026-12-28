@@ -1,7 +1,7 @@
 import type { WaybackClient } from './client.js';
 import { CdxApi } from './cdx.js';
 import { SnapshotsApi } from './snapshots.js';
-import { WaybackApiError, ERROR_CODES, SnapshotsQuerySchema, SiteUrlsQuerySchema, SnapshotContentQuerySchema } from '../types/index.js';
+import { WaybackApiError, ERROR_CODES, SiteUrlsQuerySchema, SnapshotContentQuerySchema } from '../types/index.js';
 
 export interface ExtractLinksParams {
   url: string;
@@ -78,12 +78,10 @@ const CONTENT_FETCH_DELAY_MS = 500;
 const CDX_QUERY_DELAY_MS = 200;
 
 export class ResearchApi {
-  private client: WaybackClient;
   private cdxApi: CdxApi;
   private snapshotsApi: SnapshotsApi;
 
   constructor(client: WaybackClient) {
-    this.client = client;
     this.cdxApi = new CdxApi(client);
     this.snapshotsApi = new SnapshotsApi(client);
   }
@@ -95,23 +93,16 @@ export class ResearchApi {
     let timestamp = params.timestamp;
     
     if (!timestamp) {
-      const snapshotParams = SnapshotsQuerySchema.parse({
-        url: params.url,
-        matchType: 'exact',
-        statusFilter: '200',
-        limit: 1
-      });
-      
-      const snapshots = await this.cdxApi.getSnapshots(snapshotParams);
-      
-      if (snapshots.snapshots.length === 0) {
+      const latest = await this.cdxApi.findCapture(params.url);
+
+      if (!latest) {
         throw new WaybackApiError({
           code: ERROR_CODES.NOT_FOUND,
           message: `No archived snapshots found for ${params.url}`
         });
       }
       
-      timestamp = snapshots.snapshots[0].timestamp;
+      timestamp = latest.timestamp;
     }
 
     const contentParams = SnapshotContentQuerySchema.parse({
@@ -156,7 +147,7 @@ export class ResearchApi {
 
     return {
       url: params.url,
-      timestamp,
+      timestamp: content.timestamp,
       totalLinks: links.size,
       externalDomains: Array.from(externalDomains).sort(),
       internalLinks: params.includeInternal ? internalLinks : undefined
@@ -230,6 +221,7 @@ export class ResearchApi {
     const processedUrls: ProcessedUrl[] = [];
     const allExternalDomains = new Set<string>();
     const findings: Finding[] = [];
+    let failed = 0;
 
     const toProcess = Math.min(urlsToProcess.length, processLimit);
 
@@ -296,14 +288,17 @@ export class ResearchApi {
         }
 
       } catch (error) {
-        // A block refuses every capture, so stop rather than keep sending requests
-        if (error instanceof WaybackApiError && error.code === ERROR_CODES.BLOCKED) {
+        // The rest would be refused too, so stop rather than keep sending requests
+        if (error instanceof WaybackApiError &&
+            (error.code === ERROR_CODES.BLOCKED || error.code === ERROR_CODES.RATE_LIMITED)) {
           notes.push(`Stopped after ${processedUrls.length} pages: ${error.message}`);
           break;
         }
-        // Skip failed URLs - may be unavailable or rate limited
+        failed++;
       }
     }
+
+    if (failed > 0) notes.push(`${failed} pages could not be fetched`);
 
     return {
       domain,

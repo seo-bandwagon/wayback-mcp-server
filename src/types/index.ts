@@ -5,7 +5,7 @@ import { z } from 'zod';
 // ============================================
 
 export const AvailabilityQuerySchema = z.object({
-  url: z.string().url(),
+  url: z.string().min(1),
   timestamp: z.string().optional(),
   checkWwwVariant: z.boolean().optional().default(true)
 });
@@ -65,6 +65,7 @@ export interface Snapshot {
 export interface SnapshotsResponse {
   url: string;
   totalSnapshots: number;
+  truncated: boolean;  // more exist after the last one; continue with a later "from"
   dateRange: {
     first: string;
     last: string;
@@ -179,10 +180,12 @@ export interface CompareSnapshotsResponse {
   snapshot1: {
     timestamp: string;
     formattedDate: string;
+    requestedTimestamp?: string;
   };
   snapshot2: {
     timestamp: string;
     formattedDate: string;
+    requestedTimestamp?: string;
   };
   daysBetween: number;
   hasChanges: boolean;
@@ -195,6 +198,7 @@ export interface CompareSnapshotsResponse {
     structure?: StructureChange;
   };
   summary: string;
+  note?: string;
 }
 
 // ============================================
@@ -212,7 +216,7 @@ export type BulkCheckQuery = z.infer<typeof BulkCheckQuerySchema>;
 
 export interface BulkCheckResult {
   url: string;
-  isArchived: boolean;
+  isArchived: boolean | null;  // null when it could not be checked
   closestSnapshot?: {
     timestamp: string;
     formattedDate: string;
@@ -227,6 +231,7 @@ export interface BulkCheckResponse {
   totalUrls: number;
   archivedCount: number;
   notArchivedCount: number;
+  failedCount: number;
   results: BulkCheckResult[];
   summary: {
     archiveRate: number;
@@ -246,8 +251,7 @@ export const ChangesTimelineQuerySchema = z.object({
   url: z.string(),
   from: z.string().optional(),
   to: z.string().optional(),
-  granularity: GranularitySchema.optional().default('monthly'),
-  includeMetadataChanges: z.boolean().optional().default(false)
+  granularity: GranularitySchema.optional().default('monthly')
 });
 
 export type ChangesTimelineQuery = z.infer<typeof ChangesTimelineQuerySchema>;
@@ -260,10 +264,6 @@ export interface ChangeEvent {
   changeType: 'content' | 'metadata' | 'both' | 'unknown';
   digestBefore: string;
   digestAfter: string;
-  metadataChanges?: {
-    titleChanged: boolean;
-    descriptionChanged: boolean;
-  };
   waybackUrl: string;
 }
 
@@ -276,6 +276,7 @@ export interface ChangesTimelineResponse {
     to: string;
   };
   totalSnapshots: number;
+  truncated: boolean;  // more exist after the last one; continue with a later "from"
   totalChanges: number;
   changeEvents: ChangeEvent[];
   summary: {
@@ -289,14 +290,10 @@ export interface ChangesTimelineResponse {
 // Analyze Changes Types
 // ============================================
 
-export const AnalysisDepthSchema = z.enum(['quick', 'standard', 'deep']);
-export type AnalysisDepth = z.infer<typeof AnalysisDepthSchema>;
-
 export const AnalyzeChangesQuerySchema = z.object({
   url: z.string(),
   beforeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  afterDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  analysisDepth: AnalysisDepthSchema.optional().default('standard')
+  afterDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 });
 
 export type AnalyzeChangesQuery = z.infer<typeof AnalyzeChangesQuerySchema>;
@@ -368,7 +365,8 @@ export const SiteUrlsQuerySchema = z.object({
   includeSubdomains: z.boolean().optional().default(true),
   includeCaptureCounts: z.boolean().optional().default(false),
   mimeTypeFilter: z.string().optional(),
-  sortBy: z.enum(["urlkey", "oldest", "newest", "captures"]).optional().default("urlkey")
+  sortBy: z.enum(["urlkey", "oldest", "newest", "captures"]).optional().default("urlkey"),
+  resumeKey: z.string().optional()
 });
 
 export type SiteUrlsQuery = z.infer<typeof SiteUrlsQuerySchema>;
@@ -376,8 +374,8 @@ export type SiteUrlsQuery = z.infer<typeof SiteUrlsQuerySchema>;
 export interface SiteUrl {
   url: string;
   firstCapture: string;
-  lastCapture: string;
-  captureCount: number;
+  lastCapture?: string;   // known only when captures are counted
+  captureCount?: number;
   statusCode: string;
   mimeType: string;
 }
@@ -391,13 +389,14 @@ export interface SiteUrlsResponse {
     specified: boolean;
   };
   totalUrls: number;
-  totalCaptures: number;
+  totalCaptures?: number;
   urls: SiteUrl[];
   subdomains: string[];
   pathStructure: Record<string, number>;
   mimeTypeSummary: Record<string, number>;
   truncated?: boolean;
   resumeKey?: string;
+  note?: string;
 }
 
 // ============================================
@@ -426,9 +425,8 @@ export const ERROR_CODES = {
   NOT_FOUND: 'NOT_FOUND',
   RATE_LIMITED: 'RATE_LIMITED',
   BLOCKED: 'BLOCKED',
-  INVALID_URL: 'INVALID_URL',
+  INVALID_INPUT: 'INVALID_INPUT',
   INVALID_TIMESTAMP: 'INVALID_TIMESTAMP',
-  FETCH_FAILED: 'FETCH_FAILED',
   PARSE_ERROR: 'PARSE_ERROR',
   API_ERROR: 'API_ERROR',
   TIMEOUT: 'TIMEOUT'
@@ -440,8 +438,6 @@ export const ERROR_CODES = {
 
 export interface WaybackConfig {
   cachePath: string;
-  cacheTtl: number;
-  logLevel: 'debug' | 'info' | 'warn' | 'error';
 }
 
 // ============================================

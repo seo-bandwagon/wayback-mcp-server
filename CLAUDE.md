@@ -23,7 +23,7 @@ MCP (Model Context Protocol) server for the Internet Archive's Wayback Machine. 
 |----------|-------|
 | Type | MCP Server (stdio transport) |
 | Language | TypeScript (ES modules) |
-| Runtime | Node.js >= 18 |
+| Runtime | Node.js >= 20.18.1 |
 | Purpose | Historical webpage analysis via Wayback Machine APIs |
 
 ## Quick Start
@@ -56,11 +56,14 @@ src/
 │   ├── availability.ts   # Availability API wrapper
 │   ├── cdx.ts            # CDX Server API (snapshots listing)
 │   ├── snapshots.ts      # Snapshot content fetching
-│   └── diff.ts           # Snapshot comparison service
-├── cache/cache.ts        # JSON file-based cache
+│   ├── diff.ts           # Snapshot comparison service
+│   ├── research.ts       # Link extraction and domain research
+│   └── usage.ts          # Report built from the request log
+├── cache/cache.ts        # One file per cached entry
 └── utils/
     ├── config.ts         # Environment config
-    ├── rate-limiter.ts   # Request rate limiting
+    ├── rate-limiter.ts   # Rate limits and block pauses, shared by all sessions
+    ├── request-log.ts    # Log of every request and tool call
     ├── html-parser.ts    # Cheerio-based HTML parsing
     ├── date.ts           # Timestamp utilities
     └── errors.ts         # Error handling
@@ -71,10 +74,11 @@ src/
 1. MCP client sends tool request via stdio
 2. Server routes to handler in `tools/index.ts`
 3. Input validated against Zod schema in `types/index.ts`
-4. Rate limiter checks endpoint quota
-5. Cache checked for existing data
-6. If cache miss, API request made via `api/client.ts`
-7. Response parsed, cached, and returned as JSON
+4. Cache checked for existing data
+5. If cache miss, `client.get()` takes a rate limit slot, sends the request, logs it and retries if that can help
+6. Response parsed, cached, and returned as JSON (`isError` is set on failures)
+
+Every request to the Archive must go through `client.get()` or `client.getCdx()`; that is what keeps limits, block pauses and the log complete.
 
 ## MCP Tools
 
@@ -147,7 +151,7 @@ Compare two snapshots to identify changes.
 | `timestamp1` | Yes | First snapshot timestamp |
 | `timestamp2` | Yes | Second snapshot timestamp |
 | `compareElements` | No | title, description, headings, content, links, structure, all |
-| `showDiff` | No | Show text diff (default: false) |
+| `showDiff` | No | Show text diff (default: true) |
 
 ### 5. `wayback_bulk_check`
 
@@ -169,7 +173,6 @@ Get timeline of content changes for a URL.
 | `from` | No | Start date |
 | `to` | No | End date |
 | `granularity` | No | daily, weekly, monthly |
-| `includeMetadataChanges` | No | Track metadata changes |
 
 ### 7. `wayback_analyze_changes`
 
@@ -180,7 +183,6 @@ SEO-focused analysis of changes between two dates.
 | `url` | Yes | URL to analyze |
 | `beforeDate` | Yes | Start date (YYYY-MM-DD) |
 | `afterDate` | Yes | End date (YYYY-MM-DD) |
-| `analysisDepth` | No | quick, standard, deep |
 
 **SEO Impact Scoring:**
 - Title removal: -30 points
@@ -191,15 +193,25 @@ SEO-focused analysis of changes between two dates.
 - Content reduction >30%: -20 points
 - Score range: -100 to +100
 
+### 8. `wayback_get_site_urls`, 9. `wayback_extract_links`, 10. `wayback_research_domain`
+
+Options are described in `src/tools/index.ts`.
+
+### 11. `wayback_usage_report`
+
+What this server sent to the Archive and how it answered. Reads the local log; sends nothing.
+
+| Parameter | Required | Description |
+|-----------|----------|-------------|
+| `days` | No | How many days back (default: 7, max: 365) |
+
 ## Configuration
 
 ### Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `WAYBACK_CACHE_PATH` | `~/.wayback-mcp/cache.json` | Cache file location |
-| `WAYBACK_CACHE_TTL` | `3600` | Default cache TTL in seconds |
-| `WAYBACK_LOG_LEVEL` | `info` | Log level (debug, info, warn, error) |
+| `WAYBACK_CACHE_PATH` | `~/.wayback-mcp/cache.json` | Its folder holds the cache, request log and shared limits |
 
 ## Code Patterns
 
@@ -220,10 +232,10 @@ throw new WaybackApiError({
 |------|-------------|
 | `NOT_FOUND` | URL not in archive |
 | `RATE_LIMITED` | Too many requests |
-| `INVALID_URL` | Malformed URL |
+| `BLOCKED` | The Archive refuses this client as suspected bot traffic |
+| `INVALID_INPUT` | An option is missing or has the wrong form |
 | `INVALID_TIMESTAMP` | Bad timestamp format |
-| `FETCH_FAILED` | Network error |
-| `PARSE_ERROR` | HTML parsing failed |
+| `PARSE_ERROR` | The Archive sent an unreadable reply |
 | `API_ERROR` | Wayback API error |
 | `TIMEOUT` | Request timeout |
 
@@ -237,7 +249,13 @@ Conservative limits respecting archive.org policies:
 | CDX | 10 req | 1 minute |
 | Content | 5 req | 1 minute |
 
-Rate limiter automatically waits when limits reached.
+The limits hold for all sessions on one computer together: every open Claude session runs its own copy of this server, and they share `limits.json`. The limiter waits when a limit is reached.
+
+After a `BLOCKED` reply that endpoint is paused for all sessions for one hour, then one new try is allowed.
+
+### Request Log
+
+`requests-YYYY-MM.jsonl`, next to the cache, gets one line per request sent (tool, URL, status, outcome, timing, and the Archive's words when it refuses) and one per tool call (how many requests it needed). It stays on the computer. `wayback_usage_report` summarizes it.
 
 ### Caching Strategy
 
@@ -248,14 +266,14 @@ TTL-based caching with automatic cleanup:
 | Availability | 1 hour | Can change frequently |
 | Snapshot list | 24 hours | Historical list stable |
 | Snapshot content | 7 days | Archived content immutable |
-| CDX queries | 12 hours | Balance freshness/performance |
-| Bulk check | 1 hour | Same as availability |
+| Timelines, site URLs | 12 hours | Balance freshness/performance |
 
 ### Retry Logic
 
 Exponential backoff with smart retry decisions:
-- Max 3 retries by default
-- Backoff: `2^attempt * 2000ms`
+- Max 3 attempts, 60-second timeout each; a timeout is not retried
+- Backoff: 2, then 4 seconds, or the reply's `Retry-After` up to 60 seconds
+- Blocked: fail immediately (no retry)
 - 429/503: Wait and retry
 - 404: Fail immediately (no retry)
 - 5xx: Retry with backoff
@@ -276,8 +294,7 @@ Add to your Claude Desktop config file:
       "command": "node",
       "args": ["/path/to/wayback-mcp-server/dist/index.js"],
       "env": {
-        "WAYBACK_CACHE_PATH": "~/.wayback-mcp/cache.json",
-        "WAYBACK_LOG_LEVEL": "info"
+        "WAYBACK_CACHE_PATH": "~/.wayback-mcp/cache.json"
       }
     }
   }
@@ -318,11 +335,17 @@ Code: NOT_FOUND
 Code: RATE_LIMITED
 ```
 - Automatic retry with backoff kicks in
-- Wait for rate limit window to reset
-- Check `getRemainingRequests()` for quota
+- Run `wayback_usage_report` to see how much was sent and what was refused
+
+**Blocked**
+```
+Code: BLOCKED
+```
+- Run `wayback_usage_report`: it shows when it began, the reason given and how busy we were before it
+- Open the page in a browser; to have the block reviewed, email info@archive.org
 
 **Cache Issues**
-- Delete `~/.wayback-mcp/cache.json` to reset
+- Delete the `cache/` folder in `~/.wayback-mcp/` to reset
 - Cache auto-recreates on next run
 - Expired entries cleaned on startup
 
@@ -334,20 +357,9 @@ Code: TIMEOUT
 - Wayback Machine may be under heavy load
 - Retry after a few minutes
 
-### Debug Mode
-
-Set `WAYBACK_LOG_LEVEL=debug` for verbose output:
-```bash
-WAYBACK_LOG_LEVEL=debug npm start
-```
-
 ## Testing
 
-### Current State
-
-No automated tests are included. The codebase relies on:
-- Zod schemas for runtime validation
-- TypeScript strict mode for type safety
+`npm test` builds and runs the tests in `tests/`. They replace `fetch`, so nothing is sent to the Archive.
 
 ### Manual Testing
 
@@ -359,16 +371,6 @@ npm run build && npm start
 
 # In another terminal, send JSON-RPC requests via stdio
 ```
-
-### Areas for Test Coverage
-
-Priority areas for future tests:
-1. Rate limiter sliding window logic
-2. Cache expiration and cleanup
-3. Retry logic with various HTTP codes
-4. HTML metadata extraction
-5. Diff generation accuracy
-6. Date/timestamp normalization
 
 ## External APIs
 
@@ -408,15 +410,12 @@ The server uses these Internet Archive endpoints:
 - Conservative rate limiting respects archive.org
 - Caching reduces redundant API calls
 - Type safety via Zod throughout
-- Graceful shutdown with SIGINT/SIGTERM handlers
 
 ### Limitations
 
-- No structured logging (uses console)
-- No health check endpoint
-- No metrics collection
+- Page captures come from the public site, not a documented API, and can be refused
+- The log cannot see traffic from browsers, curl or other scripts on the same network
 - Single-threaded processing
-- Hardcoded timeouts
 
 ### Future Enhancements
 

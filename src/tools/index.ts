@@ -4,8 +4,10 @@ import { CdxApi } from '../api/cdx.js';
 import { SnapshotsApi } from '../api/snapshots.js';
 import { DiffService } from '../api/diff.js';
 import { ResearchApi } from '../api/research.js';
-import { handleToolError } from '../utils/errors.js';
+import { usageReport } from '../api/usage.js';
+import { formatError } from '../utils/errors.js';
 import {
+  ERROR_CODES,
   AvailabilityQuerySchema,
   SnapshotsQuerySchema,
   SnapshotContentQuerySchema,
@@ -15,6 +17,7 @@ import {
   AnalyzeChangesQuerySchema,
   SiteUrlsQuerySchema
 } from '../types/index.js';
+import type { BulkCheckQuery, BulkCheckResponse, BulkCheckResult } from '../types/index.js';
 import { z } from 'zod';
 
 // Schema for extract links
@@ -33,6 +36,10 @@ const ResearchDomainSchema = z.object({
   processLimit: z.number().min(1).max(50).optional().default(20)
 });
 
+const UsageReportSchema = z.object({
+  days: z.number().min(1).max(365).optional().default(7)
+});
+
 export interface Tool {
   name: string;
   description: string;
@@ -43,8 +50,14 @@ export interface Tool {
   };
 }
 
+export interface ToolResult {
+  text: string;
+  isError?: boolean;
+  code?: string;
+}
+
 export interface ToolHandler {
-  (args: Record<string, unknown>): Promise<string>;
+  (args: Record<string, unknown>): Promise<ToolResult>;
 }
 
 export function createTools(client: WaybackClient): { tools: Tool[]; handlers: Map<string, ToolHandler> } {
@@ -243,11 +256,7 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
           granularity: {
             type: 'string',
             enum: ['daily', 'weekly', 'monthly'],
-            description: 'Time granularity for change detection (default: monthly)'
-          },
-          includeMetadataChanges: {
-            type: 'boolean',
-            description: 'Detect changes in title/description (requires fetching content) - default: false'
+            description: 'Compare one capture per day, week or month (default: monthly)'
           }
         },
         required: ['url']
@@ -272,11 +281,6 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
           afterDate: {
             type: 'string',
             description: 'Date after the suspected change (YYYY-MM-DD)'
-          },
-          analysisDepth: {
-            type: 'string',
-            enum: ['quick', 'standard', 'deep'],
-            description: 'Analysis depth - quick (metadata only), standard (content summary), deep (full diff)'
           }
         },
         required: ['url', 'beforeDate', 'afterDate']
@@ -331,7 +335,11 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
           sortBy: {
             type: 'string',
             enum: ['urlkey', 'oldest', 'newest', 'captures'],
-            description: 'Sort order (client-side, after fetching): urlkey (default, CDX native order), oldest (by first capture date), newest (by last capture date), captures (by capture count). Note: CDX API returns results in urlkey order; sorting is applied after fetching up to limit results.'
+            description: 'Order of the URLs returned (default: urlkey, alphabetical). Sorting happens after fetching, so it orders the URLs found, not the whole site. newest and captures also count captures, which finds fewer URLs on heavily archived sites.'
+          },
+          resumeKey: {
+            type: 'string',
+            description: 'Continue a truncated result: pass the resumeKey it returned, with the same other options. Not available when captures are counted.'
           }
         },
         required: ['url']
@@ -392,175 +400,101 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
         },
         required: ['domain']
       }
-    }
-  ];
+    },
 
-  // Register handlers
-
-  // 1. Check Availability
-  handlers.set('wayback_check_availability', async (args) => {
-    try {
-      const params = AvailabilityQuerySchema.parse(args);
-      const result = await availabilityApi.checkAvailability(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
-
-  // 2. Get Snapshots
-  handlers.set('wayback_get_snapshots', async (args) => {
-    try {
-      const params = SnapshotsQuerySchema.parse(args);
-      const result = await cdxApi.getSnapshots(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
-
-  // 3. Get Snapshot Content
-  handlers.set('wayback_get_snapshot_content', async (args) => {
-    try {
-      const params = SnapshotContentQuerySchema.parse(args);
-      const result = await snapshotsApi.getSnapshotContent(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
-
-  // 4. Compare Snapshots
-  handlers.set('wayback_compare_snapshots', async (args) => {
-    try {
-      const params = CompareSnapshotsQuerySchema.parse(args);
-      const result = await diffService.compareSnapshots(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
-
-  // 5. Bulk Check
-  handlers.set('wayback_bulk_check', async (args) => {
-    try {
-      const params = BulkCheckQuerySchema.parse(args);
-      const results = await availabilityApi.checkBulkAvailability(
-        params.urls,
-        params.timestamp,
-        params.checkWwwVariant
-      );
-
-      // Build response
-      const resultArray = Array.from(results.entries()).map(([url, result]) => ({
-        url,
-        isArchived: result.isArchived,
-        closestSnapshot: result.closestSnapshot ? {
-          timestamp: result.closestSnapshot.timestamp,
-          formattedDate: result.closestSnapshot.formattedDate,
-          waybackUrl: result.closestSnapshot.url
-        } : undefined,
-        checkedVariant: result.checkedVariant
-      }));
-
-      // Get snapshot counts if requested
-      let snapshotCountErrors = 0;
-      if (params.includeSnapshotCount) {
-        for (const item of resultArray) {
-          try {
-            const count = await cdxApi.getSnapshotCount(item.url);
-            (item as Record<string, unknown>).snapshotCount = count;
-          } catch {
-            (item as Record<string, unknown>).snapshotCount = -1; // -1 indicates error
-            snapshotCountErrors++;
+    // 11. Usage Report
+    {
+      name: 'wayback_usage_report',
+      description: 'Report what this server has sent to the Internet Archive and how it answered: requests per day and tool, refusals with the reason given, how busy we were before each refusal, and whether a block is in force. Reads a local log and sends nothing. Use it when a tool reports BLOCKED or RATE_LIMITED.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          days: {
+            type: 'number',
+            description: 'How many days back to report (default: 7, max: 365)'
           }
         }
       }
+    }
+  ];
 
-      const archivedCount = resultArray.filter(r => r.isArchived).length;
-      const timestamps = resultArray
-        .filter(r => r.closestSnapshot)
-        .map(r => r.closestSnapshot!.timestamp)
-        .sort();
-
-      const response: Record<string, unknown> = {
-        totalUrls: params.urls.length,
-        archivedCount,
-        notArchivedCount: params.urls.length - archivedCount,
-        results: resultArray,
-        summary: {
-          archiveRate: Math.round((archivedCount / params.urls.length) * 100),
-          oldestSnapshot: timestamps[0] || 'N/A',
-          newestSnapshot: timestamps[timestamps.length - 1] || 'N/A'
-        }
-      };
-
-      // Add error info if any snapshot counts failed
-      if (snapshotCountErrors > 0) {
-        response.snapshotCountErrors = snapshotCountErrors;
-        response.snapshotCountNote = `${snapshotCountErrors} URL(s) could not retrieve snapshot counts due to rate limiting or errors. Values of -1 indicate unknown counts.`;
+  // Register handlers. Every call is logged, and every error comes back the same way.
+  function register<S extends z.ZodTypeAny>(name: string, schema: S, run: (params: z.output<S>) => unknown): void {
+    handlers.set(name, (args) => client.log.track<ToolResult>(name, async () => {
+      try {
+        const result = await run(schema.parse(args));
+        const failedCount = (result as { failedCount?: number }).failedCount;
+        return { text: JSON.stringify(result, null, 2), code: failedCount ? 'CHECKS_FAILED' : undefined };
+      } catch (error) {
+        const formatted = formatError(error);
+        return { text: JSON.stringify(formatted, null, 2), isError: true, code: formatted.error.code };
       }
+    }, result => result.code));
+  }
 
-      return JSON.stringify(response, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
+  register('wayback_check_availability', AvailabilityQuerySchema, p => availabilityApi.checkAvailability(p));
+  register('wayback_get_snapshots', SnapshotsQuerySchema, p => cdxApi.getSnapshots(p));
+  register('wayback_get_snapshot_content', SnapshotContentQuerySchema, p => snapshotsApi.getSnapshotContent(p));
+  register('wayback_compare_snapshots', CompareSnapshotsQuerySchema, p => diffService.compareSnapshots(p));
+  register('wayback_bulk_check', BulkCheckQuerySchema, bulkCheck);
+  register('wayback_get_changes_timeline', ChangesTimelineQuerySchema, p => cdxApi.getChangesTimeline(p));
+  register('wayback_analyze_changes', AnalyzeChangesQuerySchema, p => diffService.analyzeChanges(p));
+  register('wayback_get_site_urls', SiteUrlsQuerySchema, p => cdxApi.getSiteUrls(p));
+  register('wayback_extract_links', ExtractLinksSchema, p => researchApi.extractLinks(p));
+  register('wayback_research_domain', ResearchDomainSchema, p => researchApi.researchDomain(p));
+  register('wayback_usage_report', UsageReportSchema, p => usageReport(client, p.days));
 
-  // 6. Changes Timeline
-  handlers.set('wayback_get_changes_timeline', async (args) => {
-    try {
-      const params = ChangesTimelineQuerySchema.parse(args);
-      const result = await cdxApi.getChangesTimeline(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
+  async function bulkCheck(params: BulkCheckQuery): Promise<BulkCheckResponse> {
+    const checks = await availabilityApi.checkBulkAvailability(params.urls, params.timestamp, params.checkWwwVariant);
 
-  // 7. Analyze Changes
-  handlers.set('wayback_analyze_changes', async (args) => {
-    try {
-      const params = AnalyzeChangesQuerySchema.parse(args);
-      const result = await diffService.analyzeChanges(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
+    const results: BulkCheckResult[] = [...checks].map(([url, check]) => 'error' in check
+      ? { url, isArchived: null, error: check.error }
+      : {
+          url,
+          isArchived: check.isArchived,
+          closestSnapshot: check.closestSnapshot && {
+            timestamp: check.closestSnapshot.timestamp,
+            formattedDate: check.closestSnapshot.formattedDate,
+            waybackUrl: check.closestSnapshot.url
+          },
+          checkedVariant: check.checkedVariant
+        });
 
-  // 8. Get Site URLs
-  handlers.set('wayback_get_site_urls', async (args) => {
-    try {
-      const params = SiteUrlsQuerySchema.parse(args);
-      const result = await cdxApi.getSiteUrls(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
+    if (params.includeSnapshotCount) {
+      let refused: string | undefined;
+      for (const result of results.filter(r => r.isArchived)) {
+        if (refused) {
+          result.error = `Snapshot not counted: ${refused}`;
+          continue;
+        }
+        try {
+          result.snapshotCount = await cdxApi.getSnapshotCount(result.checkedVariant ?? result.url);
+        } catch (error) {
+          const { code, message } = formatError(error).error;
+          result.error = `Snapshot count failed: ${message}`;
+          if (code === ERROR_CODES.BLOCKED || code === ERROR_CODES.RATE_LIMITED) refused = message;
+        }
+      }
     }
-  });
 
-  // 9. Extract Links
-  handlers.set('wayback_extract_links', async (args) => {
-    try {
-      const params = ExtractLinksSchema.parse(args);
-      const result = await researchApi.extractLinks(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
+    const archivedCount = results.filter(r => r.isArchived).length;
+    const failedCount = results.filter(r => r.isArchived === null).length;
+    const checked = results.length - failedCount;
+    const timestamps = results.flatMap(r => r.closestSnapshot ? [r.closestSnapshot.timestamp] : []).sort();
 
-  // 10. Research Domain
-  handlers.set('wayback_research_domain', async (args) => {
-    try {
-      const params = ResearchDomainSchema.parse(args);
-      const result = await researchApi.researchDomain(params);
-      return JSON.stringify(result, null, 2);
-    } catch (error) {
-      return handleToolError(error);
-    }
-  });
+    return {
+      totalUrls: results.length,
+      archivedCount,
+      notArchivedCount: checked - archivedCount,
+      failedCount,
+      results,
+      summary: {
+        archiveRate: checked > 0 ? Math.round((archivedCount / checked) * 100) : 0,
+        oldestSnapshot: timestamps[0] || 'N/A',
+        newestSnapshot: timestamps[timestamps.length - 1] || 'N/A'
+      }
+    };
+  }
 
   return { tools, handlers };
 }

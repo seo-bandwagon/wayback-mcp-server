@@ -4,11 +4,10 @@ import { CdxApi } from './cdx.js';
 import { SnapshotsApi } from './snapshots.js';
 import { daysBetween, normalizeTimestamp, formatTimestamp } from '../utils/date.js';
 import { arraysEqual, getStructuredDataTypes, truncateText } from '../utils/html-parser.js';
+import { WaybackApiError, ERROR_CODES } from '../types/index.js';
 import type {
   CompareSnapshotsQuery,
   CompareSnapshotsResponse,
-  ChangeDetail,
-  HeadingsChange,
   ContentChange,
   LinksChange,
   StructureChange,
@@ -22,12 +21,10 @@ import type {
 } from '../types/index.js';
 
 export class DiffService {
-  private client: WaybackClient;
   private cdxApi: CdxApi;
   private snapshotsApi: SnapshotsApi;
 
   constructor(client: WaybackClient) {
-    this.client = client;
     this.cdxApi = new CdxApi(client);
     this.snapshotsApi = new SnapshotsApi(client);
   }
@@ -37,10 +34,8 @@ export class DiffService {
    */
   async compareSnapshots(params: CompareSnapshotsQuery): Promise<CompareSnapshotsResponse> {
     // Fetch both snapshots
-    const [content1, content2] = await Promise.all([
-      this.snapshotsApi.getParsedContent(params.url, params.timestamp1),
-      this.snapshotsApi.getParsedContent(params.url, params.timestamp2)
-    ]);
+    const content1 = await this.snapshotsApi.getParsedContent(params.url, params.timestamp1);
+    const content2 = await this.snapshotsApi.getParsedContent(params.url, params.timestamp2);
 
     const compareAll = params.compareElements?.includes('all') ?? true;
     const changes: CompareSnapshotsResponse['changes'] = {};
@@ -114,22 +109,29 @@ export class DiffService {
     }
 
     const hasChanges = Object.keys(changes).length > 0;
-    const days = daysBetween(params.timestamp1, params.timestamp2);
+    const days = daysBetween(content1.timestamp, content2.timestamp);
+    const requested1 = normalizeTimestamp(params.timestamp1);
+    const requested2 = normalizeTimestamp(params.timestamp2);
 
     return {
       url: params.url,
       snapshot1: {
-        timestamp: params.timestamp1,
-        formattedDate: formatTimestamp(params.timestamp1)
+        timestamp: content1.timestamp,
+        formattedDate: formatTimestamp(content1.timestamp),
+        ...(content1.timestamp !== requested1 && { requestedTimestamp: params.timestamp1 })
       },
       snapshot2: {
-        timestamp: params.timestamp2,
-        formattedDate: formatTimestamp(params.timestamp2)
+        timestamp: content2.timestamp,
+        formattedDate: formatTimestamp(content2.timestamp),
+        ...(content2.timestamp !== requested2 && { requestedTimestamp: params.timestamp2 })
       },
       daysBetween: days,
       hasChanges,
       changes,
-      summary: this.generateSummary(changes, days)
+      summary: this.generateSummary(changes, days),
+      ...(content1.timestamp === content2.timestamp && requested1 !== requested2 && {
+        note: 'Both timestamps lead to the same capture, so there is nothing to compare'
+      })
     };
   }
 
@@ -141,20 +143,19 @@ export class DiffService {
     const beforeTs = normalizeTimestamp(params.beforeDate);
     const afterTs = normalizeTimestamp(params.afterDate);
 
-    const [beforeSnapshot, afterSnapshot] = await Promise.all([
-      this.cdxApi.findClosestSnapshot(params.url, beforeTs),
-      this.cdxApi.findClosestSnapshot(params.url, afterTs)
-    ]);
+    const beforeSnapshot = await this.cdxApi.findCapture(params.url, beforeTs);
+    const afterSnapshot = await this.cdxApi.findCapture(params.url, afterTs);
 
     if (!beforeSnapshot || !afterSnapshot) {
-      throw new Error('Could not find snapshots near the requested dates');
+      throw new WaybackApiError({
+        code: ERROR_CODES.NOT_FOUND,
+        message: `No archived snapshots found for ${params.url}`
+      });
     }
 
     // Fetch content for both snapshots
-    const [beforeContent, afterContent] = await Promise.all([
-      this.snapshotsApi.getParsedContent(params.url, beforeSnapshot.timestamp),
-      this.snapshotsApi.getParsedContent(params.url, afterSnapshot.timestamp)
-    ]);
+    const beforeContent = await this.snapshotsApi.getParsedContent(params.url, beforeSnapshot.timestamp);
+    const afterContent = await this.snapshotsApi.getParsedContent(params.url, afterSnapshot.timestamp);
 
     // Build detailed change analysis
     const changes = this.buildDetailedChanges(beforeContent, afterContent);

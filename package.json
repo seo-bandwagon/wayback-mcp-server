@@ -11,7 +11,7 @@
     "build": "npx tsc",
     "start": "node dist/index.js",
     "dev": "npx tsc --watch",
-    "test": "npm run build && node --test tests/errors.test.mjs"
+    "test": "npm run build && node --test --test-timeout=30000 tests/errors.test.mjs tests/tools.test.mjs tests/usage.test.mjs"
   },
   "keywords": [
     "mcp",

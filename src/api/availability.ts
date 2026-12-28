@@ -1,11 +1,15 @@
 import type { WaybackClient } from './client.js';
+import { CdxApi } from './cdx.js';
 import { CACHE_TTL } from '../cache/cache.js';
 import { normalizeTimestamp, formatTimestamp } from '../utils/date.js';
+import { formatError } from '../utils/errors.js';
 import type { AvailabilityQuery, AvailabilityResponse } from '../types/index.js';
 import { WaybackApiError, ERROR_CODES } from '../types/index.js';
 
+// After the service fails, how long to use only the index
+const SERVICE_DOWN_MS = 5 * 60 * 1000;
+
 interface WaybackAvailabilityApiResponse {
-  url?: string;
   archived_snapshots?: {
     closest?: {
       available: boolean;
@@ -18,9 +22,12 @@ interface WaybackAvailabilityApiResponse {
 
 export class AvailabilityApi {
   private client: WaybackClient;
+  private cdxApi: CdxApi;
+  private serviceDownUntil = 0;
 
   constructor(client: WaybackClient) {
     this.client = client;
+    this.cdxApi = new CdxApi(client);
   }
 
   /**
@@ -28,19 +35,19 @@ export class AvailabilityApi {
    */
   async checkAvailability(params: AvailabilityQuery): Promise<AvailabilityResponse> {
     // First, check the primary URL
-    const response = await this.checkAvailabilityInternal(params.url, params.timestamp);
+    const response = await this.checkOne(params.url, params.timestamp);
 
     // If not found and checkWwwVariant is enabled (default: true), try alternate
-    if (!response.isArchived && params.checkWwwVariant !== false) {
+    if (!response.isArchived && params.checkWwwVariant) {
       const alternateUrl = this.getWwwVariant(params.url);
       if (alternateUrl) {
-        const alternateResult = await this.checkAvailabilityInternal(alternateUrl, params.timestamp);
+        const alternateResult = await this.checkOne(alternateUrl, params.timestamp);
         if (alternateResult.isArchived) {
           // Return result with original URL but indicate which variant was found
           return {
             ...alternateResult,
             url: params.url,
-            archiveOrgUrl: `https://web.archive.org/web/*/${params.url}`,
+            archiveOrgUrl: response.archiveOrgUrl,
             checkedVariant: alternateUrl
           };
         }
@@ -51,118 +58,101 @@ export class AvailabilityApi {
   }
 
   /**
-   * Internal method to check availability for a single URL (no www variant checking)
+   * Check availability for multiple URLs. A URL that could not be checked gets
+   * its error, which is not the same as "not archived".
    */
-  private async checkAvailabilityInternal(url: string, timestamp?: string): Promise<AvailabilityResponse> {
-    const cache = this.client.getCache();
-    const cacheKey = cache.generateKey('availability', { url, timestamp });
+  async checkBulkAvailability(
+    urls: string[],
+    timestamp: string | undefined,
+    checkWwwVariant: boolean
+  ): Promise<Map<string, AvailabilityResponse | { error: string }>> {
+    const results = new Map<string, AvailabilityResponse | { error: string }>();
+    let stopped: string | undefined;
 
-    // Check cache
-    const cached = cache.get<AvailabilityResponse>(cacheKey);
-    if (cached) return cached;
-
-    // Build URL for Availability API
-    const apiUrl = new URL(this.client.AVAILABILITY_API);
-    apiUrl.searchParams.set('url', url);
-    if (timestamp) {
-      apiUrl.searchParams.set('timestamp', normalizeTimestamp(timestamp));
-    }
-
-    // Fetch from Availability API
-    const result = await this.client.withRetry(async () => {
-      return this.client.fetchJson<WaybackAvailabilityApiResponse>(apiUrl.toString());
-    }, 'available');
-
-    // Transform response
-    let response: AvailabilityResponse = {
-      url,
-      isArchived: !!(result.archived_snapshots?.closest?.available),
-      archiveOrgUrl: `https://web.archive.org/web/*/${url}`
-    };
-
-    if (result.archived_snapshots?.closest) {
-      const snapshot = result.archived_snapshots.closest;
-      response.closestSnapshot = {
-        url: snapshot.url,
-        timestamp: snapshot.timestamp,
-        formattedDate: formatTimestamp(snapshot.timestamp),
-        status: snapshot.status
-      };
-    }
-
-    // FALLBACK: If Availability API returns no results, check CDX API
-    // The Availability API can have false negatives for some older sites
-    if (!response.isArchived) {
-      const cdxResult = await this.checkCdxFallback(url, timestamp);
-      if (cdxResult) {
-        response = cdxResult;
+    for (const url of urls) {
+      if (stopped) {
+        results.set(url, { error: `Not checked: ${stopped}` });
+        continue;
+      }
+      try {
+        results.set(url, await this.checkAvailability({ url, timestamp, checkWwwVariant }));
+      } catch (error) {
+        const { message } = formatError(error).error;
+        results.set(url, { error: message });
+        // Stop when the rest would be refused too. A block on the index alone still
+        // leaves the availability service, and the pause keeps the index quiet.
+        if (error instanceof WaybackApiError && (error.code === ERROR_CODES.RATE_LIMITED ||
+            (error.code === ERROR_CODES.BLOCKED && error.details?.endpoint === 'availability'))) {
+          stopped = message;
+        }
       }
     }
 
-    // Cache
+    return results;
+  }
+
+  /**
+   * Check a single URL (no www variant checking)
+   */
+  private async checkOne(url: string, timestamp?: string): Promise<AvailabilityResponse> {
+    const target = timestamp ? normalizeTimestamp(timestamp) : undefined;
+    const cache = this.client.getCache();
+    const cacheKey = cache.generateKey('availability', { url, timestamp: target });
+    const cached = cache.get<AvailabilityResponse>(cacheKey);
+    if (cached) return cached;
+
+    const apiUrl = new URL(this.client.AVAILABILITY_API);
+    apiUrl.searchParams.set('url', url);
+    if (target) apiUrl.searchParams.set('timestamp', target);
+
+    const response: AvailabilityResponse = {
+      url,
+      isArchived: false,
+      archiveOrgUrl: `https://web.archive.org/web/*/${url}`
+    };
+
+    const closest = await this.askService(apiUrl.toString());
+    if (closest?.available) {
+      response.isArchived = true;
+      response.closestSnapshot = {
+        url: closest.url,
+        timestamp: closest.timestamp,
+        formattedDate: formatTimestamp(closest.timestamp),
+        status: closest.status
+      };
+    } else {
+      // The service misses some older sites, and is down at times, so ask the index too
+      const capture = await this.cdxApi.findCapture(url, target);
+      if (capture) {
+        response.isArchived = true;
+        response.closestSnapshot = {
+          url: this.client.getSnapshotUrl(capture.timestamp, capture.originalUrl),
+          timestamp: capture.timestamp,
+          formattedDate: formatTimestamp(capture.timestamp),
+          status: '200'
+        };
+      }
+    }
+
     cache.set(cacheKey, response, CACHE_TTL.AVAILABILITY);
 
     return response;
   }
 
   /**
-   * Fallback to CDX API when Availability API returns no results
-   * This catches cases where older archives exist but Availability API doesn't return them
+   * Ask the Availability API. Returns nothing when it knows no capture or is out of order.
    */
-  private async checkCdxFallback(url: string, timestamp?: string): Promise<AvailabilityResponse | null> {
+  private async askService(url: string) {
+    if (Date.now() < this.serviceDownUntil) return undefined;
     try {
-      // Strip protocol for CDX query
-      const normalizedUrl = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
-
-      const cdxUrl = new URL(this.client.CDX_API);
-      cdxUrl.searchParams.set('url', normalizedUrl);
-      cdxUrl.searchParams.set('output', 'json');
-      cdxUrl.searchParams.set('limit', '1');
-      cdxUrl.searchParams.set('fl', 'timestamp,original,statuscode');
-      cdxUrl.searchParams.set('filter', 'statuscode:200');
-
-      // If timestamp provided, sort by closest to that timestamp
-      if (timestamp) {
-        cdxUrl.searchParams.set('closest', normalizeTimestamp(timestamp));
-        cdxUrl.searchParams.set('sort', 'closest');
-      }
-
-      const result = await this.client.withRetry(async () => {
-        const response = await this.client.fetch(cdxUrl.toString());
-        const text = await response.text();
-        if (!text.trim()) return [];
-        try {
-          return JSON.parse(text);
-        } catch {
-          return [];
-        }
-      }, 'cdx');
-
-      // CDX returns array with header row first
-      if (Array.isArray(result) && result.length > 1) {
-        const [, dataRow] = result;
-        if (Array.isArray(dataRow) && dataRow.length >= 2) {
-          const [ts, original, statusCode] = dataRow;
-          const waybackUrl = `https://web.archive.org/web/${ts}/${original}`;
-
-          return {
-            url,
-            isArchived: true,
-            closestSnapshot: {
-              url: waybackUrl,
-              timestamp: ts,
-              formattedDate: formatTimestamp(ts),
-              status: statusCode || '200'
-            },
-            archiveOrgUrl: `https://web.archive.org/web/*/${url}`
-          };
-        }
-      }
-
-      return null;
-    } catch {
-      // CDX fallback failed, return null to use original response
-      return null;
+      const { text } = await this.client.get(url, 'availability');
+      return (JSON.parse(text) as WaybackAvailabilityApiResponse).archived_snapshots?.closest;
+    } catch (error) {
+      const refused = error instanceof WaybackApiError &&
+        (error.code === ERROR_CODES.BLOCKED || error.code === ERROR_CODES.RATE_LIMITED);
+      if (refused) throw error;
+      this.serviceDownUntil = Date.now() + SERVICE_DOWN_MS;
+      return undefined;
     }
   }
 
@@ -171,44 +161,13 @@ export class AvailabilityApi {
    */
   private getWwwVariant(url: string): string | null {
     try {
-      const parsed = new URL(url);
-      if (parsed.hostname.startsWith('www.')) {
-        // Remove www
-        parsed.hostname = parsed.hostname.slice(4);
-      } else {
-        // Add www
-        parsed.hostname = 'www.' + parsed.hostname;
-      }
+      const parsed = new URL(/^https?:\/\//i.test(url) ? url : `http://${url}`);
+      parsed.hostname = parsed.hostname.startsWith('www.')
+        ? parsed.hostname.slice(4)
+        : `www.${parsed.hostname}`;
       return parsed.toString();
     } catch {
       return null;
     }
-  }
-
-  /**
-   * Check availability for multiple URLs (with rate limiting)
-   */
-  async checkBulkAvailability(
-    urls: string[],
-    timestamp?: string,
-    checkWwwVariant: boolean = true
-  ): Promise<Map<string, AvailabilityResponse>> {
-    const results = new Map<string, AvailabilityResponse>();
-
-    for (const url of urls) {
-      try {
-        const result = await this.checkAvailability({ url, timestamp, checkWwwVariant });
-        results.set(url, result);
-      } catch {
-        // Store error state for this URL
-        results.set(url, {
-          url,
-          isArchived: false,
-          archiveOrgUrl: `https://web.archive.org/web/*/${url}`
-        });
-      }
-    }
-
-    return results;
   }
 }

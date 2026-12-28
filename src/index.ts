@@ -10,6 +10,7 @@ import {
 import { WaybackClient } from './api/client.js';
 import { createTools } from './tools/index.js';
 import { getConfig } from './utils/config.js';
+import { VERSION } from './utils/version.js';
 
 async function main() {
   const config = getConfig();
@@ -17,12 +18,7 @@ async function main() {
   // Initialize client
   const client = new WaybackClient(config);
 
-  try {
-    await client.initialize();
-  } catch (error) {
-    console.error('Failed to initialize Wayback client:', error instanceof Error ? error.message : error);
-    process.exit(1);
-  }
+  await client.initialize();
 
   // Create tools
   const { tools, handlers } = createTools(client);
@@ -31,7 +27,7 @@ async function main() {
   const server = new Server(
     {
       name: 'wayback-mcp-server',
-      version: '1.0.0'
+      version: VERSION
     },
     {
       capabilities: {
@@ -57,7 +53,8 @@ async function main() {
             type: 'text',
             text: JSON.stringify({ error: { code: 'UNKNOWN_TOOL', message: `Unknown tool: ${name}` } })
           }
-        ]
+        ],
+        isError: true
       };
     }
 
@@ -66,21 +63,11 @@ async function main() {
       content: [
         {
           type: 'text',
-          text: result
+          text: result.text
         }
-      ]
+      ],
+      isError: result.isError
     };
-  });
-
-  // Handle cleanup
-  process.on('SIGINT', async () => {
-    await client.close();
-    process.exit(0);
-  });
-
-  process.on('SIGTERM', async () => {
-    await client.close();
-    process.exit(0);
   });
 
   // Start server

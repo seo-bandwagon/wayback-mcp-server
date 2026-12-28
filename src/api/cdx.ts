@@ -1,7 +1,6 @@
 import type { WaybackClient } from './client.js';
 import { CACHE_TTL } from '../cache/cache.js';
-import { normalizeTimestamp, formatTimestamp } from '../utils/date.js';
-import { WaybackApiError, ERROR_CODES } from '../types/index.js';
+import { normalizeTimestamp, toDateDigits, dayNumber, daysBetween, formatTimestamp } from '../utils/date.js';
 import type {
   SnapshotsQuery,
   SnapshotsResponse,
@@ -10,6 +9,7 @@ import type {
   ChangesTimelineResponse,
   ChangeEvent,
   ChangeFrequency,
+  StatusFilter,
   SiteUrlsQuery,
   SiteUrlsResponse,
   SiteUrl
@@ -32,69 +32,25 @@ export class CdxApi {
     const cached = cache.get<SnapshotsResponse>(cacheKey);
     if (cached) return cached;
 
-    // Build CDX API URL
-    const url = new URL(this.client.CDX_API);
-    url.searchParams.set('url', params.url);
-    url.searchParams.set('output', 'json');
-    url.searchParams.set('fl', 'timestamp,original,mimetype,statuscode,digest,length');
+    const collapse = {
+      none: undefined,
+      daily: 'timestamp:8',
+      monthly: 'timestamp:6',
+      yearly: 'timestamp:4',
+      digest: 'digest'
+    }[params.collapse];
 
-    if (params.matchType && params.matchType !== 'exact') {
-      url.searchParams.set('matchType', params.matchType);
-    }
-
-    if (params.from) {
-      url.searchParams.set('from', normalizeTimestamp(params.from));
-    }
-
-    if (params.to) {
-      url.searchParams.set('to', normalizeTimestamp(params.to));
-    }
-
-    if (params.statusFilter && params.statusFilter !== 'all') {
-      const filterValue = params.statusFilter === '200'
-        ? 'statuscode:200'
-        : `statuscode:${params.statusFilter.replace('xx', '..')}`;
-      url.searchParams.set('filter', filterValue);
-    }
-
-    if (params.collapse && params.collapse !== 'none') {
-      const collapseMap: Record<string, string> = {
-        'daily': 'timestamp:8',
-        'monthly': 'timestamp:6',
-        'yearly': 'timestamp:4',
-        'digest': 'digest'
-      };
-      url.searchParams.set('collapse', collapseMap[params.collapse]);
-    }
-
-    if (params.limit) {
-      url.searchParams.set('limit', String(Math.min(params.limit, 10000)));
-    }
-
-    // Fetch
-    const result = await this.client.withRetry(async () => {
-      const response = await this.client.fetch(url.toString());
-      const text = await response.text();
-
-      // Handle empty response
-      if (!text.trim()) {
-        return [];
-      }
-
-      try {
-        return JSON.parse(text);
-      } catch {
-        throw new WaybackApiError({
-          code: ERROR_CODES.PARSE_ERROR,
-          message: 'Failed to parse CDX response'
-        });
-      }
-    }, 'cdx');
-
-    // Parse CDX response (first row is header if output=json)
-    const rows = Array.isArray(result) && result.length > 0
-      ? result.slice(1) as string[][]
-      : [];
+    const { rows, resumeKey } = await this.client.getCdx({
+      url: params.url,
+      fl: 'timestamp,original,mimetype,statuscode,digest,length',
+      matchType: params.matchType,
+      from: params.from && toDateDigits(params.from),
+      to: params.to && toDateDigits(params.to),
+      filter: this.statusFilter(params.statusFilter),
+      collapse,
+      showResumeKey: 'true',
+      limit: String(params.limit)
+    });
 
     const snapshots: Snapshot[] = rows.map(row => ({
       timestamp: row[0],
@@ -111,6 +67,7 @@ export class CdxApi {
     const response: SnapshotsResponse = {
       url: params.url,
       totalSnapshots: snapshots.length,
+      truncated: !!resumeKey,
       dateRange: {
         first: snapshots.length > 0 ? snapshots[0].formattedDate : '',
         last: snapshots.length > 0 ? snapshots[snapshots.length - 1].formattedDate : ''
@@ -127,84 +84,35 @@ export class CdxApi {
    * Get the snapshot count for a URL (quick query)
    */
   async getSnapshotCount(url: string): Promise<number> {
-    const apiUrl = new URL(this.client.CDX_API);
-    apiUrl.searchParams.set('url', url);
-    apiUrl.searchParams.set('output', 'json');
-    apiUrl.searchParams.set('fl', 'timestamp');
-    apiUrl.searchParams.set('filter', 'statuscode:200');
-
-    const result = await this.client.withRetry(async () => {
-      const response = await this.client.fetch(apiUrl.toString());
-      const text = await response.text();
-
-      if (!text.trim()) return [];
-
-      try {
-        return JSON.parse(text);
-      } catch {
-        return [];
-      }
-    }, 'cdx');
-
-    // Subtract 1 for header row
-    return Array.isArray(result) ? Math.max(0, result.length - 1) : 0;
+    const { rows } = await this.client.getCdx({ url, fl: 'timestamp', filter: 'statuscode:200' });
+    return rows.length;
   }
 
   /**
-   * Find the closest snapshot to a given timestamp
+   * Find the good capture closest to a date, or the latest one when no date is given
    */
-  async findClosestSnapshot(url: string, targetTimestamp: string): Promise<Snapshot | null> {
-    const normalized = normalizeTimestamp(targetTimestamp);
+  async findCapture(url: string, target?: string): Promise<{ timestamp: string; originalUrl: string } | null> {
+    const timestamp = target && normalizeTimestamp(target);
+    const cache = this.client.getCache();
+    const cacheKey = cache.generateKey('capture', { url, timestamp });
+    const cached = cache.get<{ timestamp: string; originalUrl: string }>(cacheKey);
+    if (cached) return cached;
 
-    // Query snapshots around the target date
-    const result = await this.getSnapshots({
+    const { rows } = await this.client.getCdx({
       url,
-      from: normalized.slice(0, 8), // Get from that day
-      matchType: 'exact',
-      statusFilter: '200',
-      collapse: 'none',
-      limit: 10
+      fl: 'timestamp,original,statuscode',
+      filter: 'statuscode:200',
+      ...(timestamp ? { closest: timestamp, sort: 'closest', limit: '1' } : { limit: '-1' })
     });
+    if (rows.length === 0) return null;
 
-    if (result.snapshots.length === 0) {
-      // Try a broader search
-      const year = normalized.slice(0, 4);
-      const broaderResult = await this.getSnapshots({
-        url,
-        from: year,
-        to: String(parseInt(year, 10) + 1),
-        matchType: 'exact',
-        statusFilter: '200',
-        collapse: 'monthly',
-        limit: 50
-      });
-
-      if (broaderResult.snapshots.length === 0) {
-        return null;
-      }
-
-      // Find closest by timestamp
-      return this.findClosestByTimestamp(broaderResult.snapshots, normalized);
-    }
-
-    return this.findClosestByTimestamp(result.snapshots, normalized);
+    const capture = { timestamp: rows[0][0], originalUrl: rows[0][1] };
+    cache.set(cacheKey, capture, CACHE_TTL.CDX_QUERIES);
+    return capture;
   }
 
-  private findClosestByTimestamp(snapshots: Snapshot[], targetTimestamp: string): Snapshot {
-    const targetNum = parseInt(targetTimestamp.padEnd(14, '0'), 10);
-
-    let closest = snapshots[0];
-    let closestDiff = Math.abs(parseInt(closest.timestamp, 10) - targetNum);
-
-    for (const snapshot of snapshots) {
-      const diff = Math.abs(parseInt(snapshot.timestamp, 10) - targetNum);
-      if (diff < closestDiff) {
-        closest = snapshot;
-        closestDiff = diff;
-      }
-    }
-
-    return closest;
+  private statusFilter(status: StatusFilter): string | undefined {
+    return status === 'all' ? undefined : `statuscode:${status.replace('xx', '..')}`;
   }
 
   /**
@@ -217,20 +125,14 @@ export class CdxApi {
     const cached = cache.get<ChangesTimelineResponse>(cacheKey);
     if (cached) return cached;
 
-    // Get snapshots collapsed by digest (only unique content)
-    const collapseMap: Record<string, string> = {
-      'daily': 'daily',
-      'weekly': 'daily', // Weekly uses daily then filters
-      'monthly': 'monthly'
-    };
-
+    // One capture per day or month
     const snapshots = await this.getSnapshots({
       url: params.url,
       from: params.from,
       to: params.to,
       matchType: 'exact',
       statusFilter: '200',
-      collapse: collapseMap[params.granularity || 'monthly'] as 'daily' | 'monthly',
+      collapse: params.granularity === 'monthly' ? 'monthly' : 'daily',
       limit: 1000
     });
 
@@ -238,9 +140,13 @@ export class CdxApi {
     const changeEvents: ChangeEvent[] = [];
     let previousSnapshot: Snapshot | null = null;
 
-    for (const snapshot of snapshots.snapshots) {
+    const compared = params.granularity === 'weekly'
+      ? this.firstOfEachWeek(snapshots.snapshots)
+      : snapshots.snapshots;
+
+    for (const snapshot of compared) {
       if (previousSnapshot && previousSnapshot.digest !== snapshot.digest) {
-        const daysDiff = this.calculateDaysBetween(previousSnapshot.timestamp, snapshot.timestamp);
+        const daysDiff = daysBetween(previousSnapshot.timestamp, snapshot.timestamp);
 
         changeEvents.push({
           timestamp: snapshot.timestamp,
@@ -256,14 +162,9 @@ export class CdxApi {
       previousSnapshot = snapshot;
     }
 
-    // Filter by granularity for weekly
-    const filteredEvents = params.granularity === 'weekly'
-      ? changeEvents.filter((_, i) => i % 7 === 0 || i === changeEvents.length - 1)
-      : changeEvents;
-
     // Calculate summary statistics
-    const avgDays = filteredEvents.length > 0
-      ? filteredEvents.reduce((sum, e) => sum + e.daysSincePrevious, 0) / filteredEvents.length
+    const avgDays = changeEvents.length > 0
+      ? changeEvents.reduce((sum, e) => sum + e.daysSincePrevious, 0) / changeEvents.length
       : 0;
 
     const response: ChangesTimelineResponse = {
@@ -273,11 +174,12 @@ export class CdxApi {
         to: snapshots.dateRange.last
       },
       totalSnapshots: snapshots.totalSnapshots,
-      totalChanges: filteredEvents.length,
-      changeEvents: filteredEvents,
+      truncated: snapshots.truncated,
+      totalChanges: changeEvents.length,
+      changeEvents,
       summary: {
         averageTimeBetweenChanges: this.formatDaysToHuman(avgDays),
-        mostActiveMonth: this.findMostActiveMonth(filteredEvents),
+        mostActiveMonth: this.findMostActiveMonth(changeEvents),
         changeFrequency: this.calculateFrequency(avgDays)
       }
     };
@@ -287,18 +189,14 @@ export class CdxApi {
     return response;
   }
 
-  private calculateDaysBetween(ts1: string, ts2: string): number {
-    const d1 = this.parseTimestamp(ts1);
-    const d2 = this.parseTimestamp(ts2);
-    const diffTime = Math.abs(d2.getTime() - d1.getTime());
-    return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-  }
-
-  private parseTimestamp(ts: string): Date {
-    const year = parseInt(ts.slice(0, 4), 10);
-    const month = parseInt(ts.slice(4, 6), 10) - 1;
-    const day = parseInt(ts.slice(6, 8), 10);
-    return new Date(year, month, day);
+  private firstOfEachWeek(snapshots: Snapshot[]): Snapshot[] {
+    const weeks = new Map<number, Snapshot>();
+    for (const snapshot of snapshots) {
+      // Day 0 (1970-01-01) was a Thursday; +3 starts weeks on Monday
+      const week = Math.floor((dayNumber(snapshot.timestamp) + 3) / 7);
+      if (!weeks.has(week)) weeks.set(week, snapshot);
+    }
+    return [...weeks.values()];
   }
 
   private formatDaysToHuman(days: number): string {
@@ -352,159 +250,62 @@ export class CdxApi {
     // Normalize URL - strip protocol
     const normalizedUrl = this.normalizeUrlForCdx(params.url);
 
-    // Build CDX API URL
-    const url = new URL(this.client.CDX_API);
-    url.searchParams.set('url', normalizedUrl);
-    url.searchParams.set('output', 'json');
-    url.searchParams.set('fl', 'original,timestamp,statuscode,mimetype,digest');
+    // Newest and most-captured can only be sorted with counts
+    const countCaptures = params.includeCaptureCounts ||
+      params.sortBy === 'newest' || params.sortBy === 'captures';
 
-    // Set matchType
-    if (params.matchType) {
-      url.searchParams.set('matchType', params.matchType);
-    }
+    const filters = [
+      this.statusFilter(params.statusFilter),
+      params.mimeTypeFilter && `mimetype:${params.mimeTypeFilter}`
+    ].filter((f): f is string => !!f);
 
-    // Date range filters
-    if (params.from) {
-      url.searchParams.set('from', normalizeTimestamp(params.from));
-    }
-    if (params.to) {
-      url.searchParams.set('to', normalizeTimestamp(params.to));
-    }
+    const { rows, resumeKey } = await this.client.getCdx({
+      url: normalizedUrl,
+      fl: 'original,timestamp,statuscode,mimetype,digest',
+      matchType: params.matchType,
+      from: params.from && toDateDigits(params.from),
+      to: params.to && toDateDigits(params.to),
+      filter: filters,
+      // One row per URL, unless captures are being counted
+      collapse: countCaptures ? undefined : 'urlkey',
+      showResumeKey: 'true',
+      resumeKey: params.resumeKey,
+      limit: String(countCaptures ? Math.min(params.limit * 10, 100000) : params.limit)
+    });
 
-    // Build filters array
-    const filters: string[] = [];
+    let siteUrls: SiteUrl[] = countCaptures
+      ? this.aggregateByUrl(rows)
+      : rows.map(row => ({
+          url: row[0],
+          firstCapture: row[1],
+          statusCode: row[2] || '200',
+          mimeType: row[3] || 'text/html'
+        }));
 
-    // Status filter
-    if (params.statusFilter && params.statusFilter !== 'all') {
-      const statusFilterValue = params.statusFilter === '200'
-        ? 'statuscode:200'
-        : `statuscode:${params.statusFilter.replace('xx', '..')}`;
-      filters.push(statusFilterValue);
-    }
-
-    // MIME type filter
-    if (params.mimeTypeFilter) {
-      filters.push(`mimetype:${params.mimeTypeFilter}`);
-    }
-
-    // Apply filters
-    for (const filter of filters) {
-      url.searchParams.append('filter', filter);
-    }
-
-    // Collapse strategy: use urlkey for unique URLs when not counting captures
-    if (!params.includeCaptureCounts) {
-      url.searchParams.set('collapse', 'urlkey');
-    }
-
-    // Request resumeKey to detect truncation
-    url.searchParams.set('showResumeKey', 'true');
-
-    // Limit - request more if we need to aggregate
-    const requestLimit = params.includeCaptureCounts
-      ? Math.min((params.limit || 1000) * 10, 100000) // Request more for aggregation
-      : Math.min(params.limit || 1000, 10000);
-    url.searchParams.set('limit', String(requestLimit));
-
-    // Fetch
-    const result = await this.client.withRetry(async () => {
-      const response = await this.client.fetch(url.toString());
-      const text = await response.text();
-
-      if (!text.trim()) {
-        return [];
-      }
-
-      try {
-        return JSON.parse(text);
-      } catch {
-        throw new WaybackApiError({
-          code: ERROR_CODES.PARSE_ERROR,
-          message: 'Failed to parse CDX response'
-        });
-      }
-    }, 'cdx');
-
-    // Check for resumeKey in response (indicates truncation)
-    let resumeKey: string | undefined;
-    let rows: string[][] = [];
-
-    if (Array.isArray(result) && result.length > 0) {
-      // Check if last element is resumeKey array
-      const lastRow = result[result.length - 1];
-      if (Array.isArray(lastRow) && lastRow.length === 2 && lastRow[0] === '') {
-        resumeKey = lastRow[1];
-        rows = result.slice(1, -1) as string[][];
-      } else {
-        rows = result.slice(1) as string[][];
-      }
-    }
-
-    // Process results based on includeCaptureCounts
-    let siteUrls: SiteUrl[];
-    let totalCaptures: number;
-
-    if (params.includeCaptureCounts) {
-      // Aggregate by URL
-      const urlAggregation = this.aggregateByUrl(rows);
-      siteUrls = urlAggregation.urls;
-      totalCaptures = urlAggregation.totalCaptures;
-
-      // Apply limit after aggregation
-      if (params.limit && siteUrls.length > params.limit) {
-        siteUrls = siteUrls.slice(0, params.limit);
-      }
-    } else {
-      // Each row is already unique URL due to collapse=urlkey
-      siteUrls = rows.map(row => ({
-        url: row[0],
-        firstCapture: row[1],
-        lastCapture: row[1], // Same as first when collapsed
-        captureCount: 1, // Unknown when collapsed
-        statusCode: row[2] || '200',
-        mimeType: row[3] || 'text/html'
-      }));
-      totalCaptures = rows.length;
-
-      // Apply limit
-      if (params.limit && siteUrls.length > params.limit) {
-        siteUrls = siteUrls.slice(0, params.limit);
-      }
-    }
-
-    // Sort results based on sortBy parameter
-    if (params.sortBy) {
-      switch (params.sortBy) {
-        case 'oldest':
-          siteUrls.sort((a, b) => a.firstCapture.localeCompare(b.firstCapture));
-          break;
-        case 'newest':
-          siteUrls.sort((a, b) => b.lastCapture.localeCompare(a.lastCapture));
-          break;
-        case 'captures':
-          siteUrls.sort((a, b) => b.captureCount - a.captureCount);
-          break;
-        // 'urlkey' is default CDX order, no sort needed
-      }
-    }
-
-    // Extract subdomains if matchType is domain
     const subdomains = params.matchType === 'domain'
       ? this.extractSubdomains(siteUrls.map(u => u.url), normalizedUrl)
       : [];
 
-    // Filter out subdomains if includeSubdomains is false
     if (params.matchType === 'domain' && !params.includeSubdomains) {
-      const baseDomain = normalizedUrl.replace(/^www\./, '');
-      siteUrls = siteUrls.filter(u => {
-        try {
-          const host = new URL(u.url.startsWith('http') ? u.url : `https://${u.url}`).hostname;
-          return host === baseDomain || host === `www.${baseDomain}`;
-        } catch {
-          return true;
-        }
-      });
+      const baseDomain = this.hostOf(normalizedUrl).replace(/^www\./, '');
+      siteUrls = siteUrls.filter(u => this.hostOf(u.url).replace(/^www\./, '') === baseDomain);
     }
+
+    switch (params.sortBy) {
+      case 'oldest':
+        siteUrls.sort((a, b) => a.firstCapture.localeCompare(b.firstCapture));
+        break;
+      case 'newest':
+        siteUrls.sort((a, b) => b.lastCapture!.localeCompare(a.lastCapture!));
+        break;
+      case 'captures':
+        siteUrls.sort((a, b) => b.captureCount! - a.captureCount!);
+        break;
+      // 'urlkey' is default CDX order, no sort needed
+    }
+
+    const truncated = !!resumeKey || siteUrls.length > params.limit;
+    siteUrls = siteUrls.slice(0, params.limit);
 
     // Analyze path structure
     const pathStructure = this.analyzePathStructure(siteUrls.map(u => u.url));
@@ -514,23 +315,28 @@ export class CdxApi {
 
     const response: SiteUrlsResponse = {
       url: params.url,
-      matchType: params.matchType || 'domain',
+      matchType: params.matchType,
       dateRange: {
         from: params.from || '',
         to: params.to || '',
         specified: !!(params.from || params.to)
       },
       totalUrls: siteUrls.length,
-      totalCaptures,
+      totalCaptures: countCaptures ? rows.length : undefined,
       urls: siteUrls,
       subdomains,
       pathStructure,
       mimeTypeSummary,
-      truncated: !!resumeKey,
-      resumeKey
+      truncated,
+      // After counting, the key continues past rows whose URLs were cut from this result
+      resumeKey: countCaptures ? undefined : resumeKey,
+      note: truncated && countCaptures
+        ? `Incomplete: captures were counted in the first ${rows.length} index rows, so URLs are missing and some counts may be too low. ` +
+          'Narrow the search with a path prefix or dates, or leave out capture counts to page through every URL.'
+        : undefined
     };
 
-    cache.set(cacheKey, response, CACHE_TTL.SITE_URLS);
+    cache.set(cacheKey, response, CACHE_TTL.CDX_QUERIES);
 
     return response;
   }
@@ -544,10 +350,18 @@ export class CdxApi {
     return normalized;
   }
 
+  private hostOf(url: string): string {
+    try {
+      return new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`).hostname;
+    } catch {
+      return '';
+    }
+  }
+
   /**
    * Aggregate CDX rows by URL to get capture counts
    */
-  private aggregateByUrl(rows: string[][]): { urls: SiteUrl[]; totalCaptures: number } {
+  private aggregateByUrl(rows: string[][]): SiteUrl[] {
     interface UrlAggregation {
       timestamps: string[];
       statusCode: string;
@@ -569,11 +383,9 @@ export class CdxApi {
     }
 
     const urls: SiteUrl[] = [];
-    let totalCaptures = 0;
 
     for (const [url, agg] of urlMap) {
       agg.timestamps.sort();
-      totalCaptures += agg.timestamps.length;
       urls.push({
         url,
         firstCapture: agg.timestamps[0],
@@ -584,10 +396,7 @@ export class CdxApi {
       });
     }
 
-    // Sort by capture count (most captured first)
-    urls.sort((a, b) => b.captureCount - a.captureCount);
-
-    return { urls, totalCaptures };
+    return urls;
   }
 
   /**

@@ -79,6 +79,9 @@ npm start
 | `wayback_get_changes_timeline` | Timeline of content changes |
 | `wayback_analyze_changes` | SEO-focused change analysis |
 | `wayback_get_site_urls` | Get all archived URLs for a domain |
+| `wayback_extract_links` | List outbound links on an archived page |
+| `wayback_research_domain` | Read a domain's oldest pages and collect links and findings |
+| `wayback_usage_report` | Show what was sent to the Archive and what it refused |
 
 ## Example Usage
 
@@ -141,9 +144,7 @@ Environment variables (all optional):
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `WAYBACK_CACHE_PATH` | `~/.wayback-mcp/cache.json` | Cache file location |
-| `WAYBACK_CACHE_TTL` | `3600` | Default cache TTL (seconds) |
-| `WAYBACK_LOG_LEVEL` | `info` | Log level: debug, info, warn, error |
+| `WAYBACK_CACHE_PATH` | `~/.wayback-mcp/cache.json` | Its folder holds the cache, request log and shared rate limits |
 
 ## Rate Limiting
 
@@ -152,6 +153,12 @@ The server implements conservative rate limiting to respect archive.org:
 - Availability checks: 15/minute
 - CDX queries: 10/minute
 - Content fetches: 5/minute
+
+These hold for all sessions on one computer together. If the Archive blocks the server as suspected bot traffic, that kind of request is paused for an hour instead of being retried.
+
+## Request Log
+
+Every request, and the Archive's answer, is written to `requests-YYYY-MM.jsonl` in the same folder as the cache. The log includes the URLs you look up and never leaves your computer. Ask for `wayback_usage_report` to see how much was sent, what was refused and why, and how busy the server was just before.
 
 ## Requirements
 

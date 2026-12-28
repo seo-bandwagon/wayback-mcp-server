@@ -7,12 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Request log: every request and the Archive's answer, in monthly files next to the cache
+- `wayback_usage_report` summarizes the log: volume, refusals with the reason given, and how busy the server was before each
+- `resumeKey` option on `wayback_get_site_urls` continues a truncated result
+
 ### Changed
 
+- Rate limits hold for all sessions on one computer together; each session used to have its own
+- After a bot-traffic block, that kind of request is paused for all sessions for an hour
+- An archived page is fetched once and shared by every tool
+- The cache is one file per entry, so sessions no longer erase each other's; the old `cache.json` is not used
+- Failed calls set `isError`; requests time out after 60 seconds
+- Bulk check reports `failedCount`, and `isArchived: null` with an `error` for a URL it could not check
+- Site URLs leave out `captureCount` and `lastCapture` when captures were not counted
+- Removed options that did nothing: `includeMetadataChanges`, `analysisDepth`, `WAYBACK_CACHE_TTL`, `WAYBACK_LOG_LEVEL`
 - Node.js 20.18.1 or newer is required; the HTML parser never loaded on Node 18
 
 ### Fixed
 
+- Truncated site URL results no longer end in two broken rows, and set `truncated`; `wayback_research_domain` failed on them
+- An end date includes that whole day; it used to stop at midnight as the day began
+- `wayback_analyze_changes` uses the captures closest to each date; it only looked forward from it
+- `wayback_extract_links` uses the latest capture by default, as described; it used the oldest
+- `wayback_compare_snapshots` reports the captures actually served
+- A failed bulk lookup is no longer reported as "not archived"
+- `wayback_check_availability` and bulk check use the index when the availability service is down
+- Snapshot lists and timelines set `truncated` when cut off
+- `wayback_extract_links` reports the capture actually served
+- Weekly timelines compare one capture a week
+- `wayback_check_availability` accepts a bare domain
 - Failed requests no longer report `[object Object]`; every error has a readable message
   - A Wayback Machine bot-traffic block returns `BLOCKED` at once, with no retries
   - A rate limit that outlasts the retries returns `RATE_LIMITED`
