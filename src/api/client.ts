@@ -17,6 +17,8 @@ const TIMEOUT_MS = 60 * 1000;
 
 // Enough of a refusal page to see the reason and any reference code
 const REPLY_CHARS = 1000;
+// Only this much of a failed reply is searched for those words; it can be any archived page
+const REPLY_SCAN_CHARS = 30000;
 
 // User-Agent format: ToolName/Version (description; contact)
 // See: https://archive.org/developers/bots.html
@@ -51,7 +53,7 @@ export class WaybackClient {
 
   async initialize(): Promise<void> {
     try {
-      mkdirSync(this.dir, { recursive: true });
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     } catch (error) {
       console.error(`Cannot use ${this.dir}:`, error instanceof Error ? error.message : error);
     }
@@ -183,6 +185,9 @@ export class WaybackClient {
 
   private classify(response: Response, text: string): Outcome {
     if (response.ok) return 'ok';
+    // Wayback replays a captured error page with its original status. This header marks a replay,
+    // so the error is the old site's and says nothing about the Archive.
+    if (response.headers.has('memento-datetime')) return 'archived_error';
     if (response.status === 429) return /suspected abusive bot traffic/i.test(text) ? 'blocked' : 'rate_limited';
     if (response.status === 503) return 'unavailable';
     if (response.status === 404) return 'not_found';
@@ -226,6 +231,12 @@ export class WaybackClient {
           message: 'URL not found in Wayback Machine',
           details: { status }
         });
+      case 'archived_error':
+        return new WaybackApiError({
+          code: ERROR_CODES.ARCHIVED_ERROR,
+          message: `This capture is itself an error page: the site answered HTTP ${status} when it was archived. Try another timestamp.`,
+          details: { status }
+        });
       case 'timeout':
         return new WaybackApiError({
           code: ERROR_CODES.TIMEOUT,
@@ -246,7 +257,7 @@ export class WaybackClient {
   private readable(reply: Reply): string {
     const text = reply.error !== undefined
       ? String(reply.error)
-      : reply.text.replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]+>/gi, ' ');
+      : reply.text.slice(0, REPLY_SCAN_CHARS).replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]+>/gi, ' ');
     return text.replace(/\s+/g, ' ').trim().slice(0, REPLY_CHARS);
   }
 

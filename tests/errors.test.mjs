@@ -79,3 +79,20 @@ test('unknown errors always get a readable message', () => {
   const loop = {}; loop.self = loop;
   assert.doesNotMatch(msg(loop), /\[object Object\]/);
 });
+
+test('an archived error page is not mistaken for a refusal by the Archive', async () => {
+  const s = await server();
+  const urls = stub(() => new Response(BLOCK_PAGE, { status: 429, headers: { 'Memento-Datetime': 'Sat, 03 Feb 2018 18:01:22 GMT' } }));
+  const { error } = await content(s);
+  assert.equal(error.code, 'ARCHIVED_ERROR');
+  assert.equal(urls.length, 1);
+  assert.equal(s.client.getRateLimiter().pausedUntil('content'), null);
+});
+
+test('a hostile error page cannot stall the log', async () => {
+  const s = await server();
+  stub(() => new Response('<script'.repeat(300000), { status: 404 }));
+  const started = performance.now();
+  await content(s);
+  assert.ok(performance.now() - started < 2000);
+});

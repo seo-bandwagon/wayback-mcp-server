@@ -233,6 +233,7 @@ throw new WaybackApiError({
 | `NOT_FOUND` | URL not in archive |
 | `RATE_LIMITED` | Too many requests |
 | `BLOCKED` | The Archive refuses this client as suspected bot traffic |
+| `ARCHIVED_ERROR` | The capture is itself an error page from the old site |
 | `INVALID_INPUT` | An option is missing or has the wrong form |
 | `INVALID_TIMESTAMP` | Bad timestamp format |
 | `PARSE_ERROR` | The Archive sent an unreadable reply |

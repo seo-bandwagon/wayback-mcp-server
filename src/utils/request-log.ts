@@ -7,7 +7,7 @@ import { VERSION } from './version.js';
 
 export type Outcome =
   | 'ok' | 'blocked' | 'rate_limited' | 'unavailable' | 'not_found'
-  | 'http_error' | 'timeout' | 'network_error';
+  | 'archived_error' | 'http_error' | 'timeout' | 'network_error';
 
 /** One HTTP request sent to the Internet Archive */
 export interface RequestEntry {
@@ -50,6 +50,13 @@ interface CallContext {
   requests: number;
 }
 
+/** Drop user:password@ from an address, also where the address is part of a query */
+function withoutLogin(url: string): string {
+  return url
+    .replace(/:\/\/[^/?#\s@]{1,500}@/g, '://')
+    .replace(/%3A%2F%2F(?:(?!%2F|%3F|%23|%40)[^&#\s]){1,500}%40/gi, '%3A%2F%2F');
+}
+
 /**
  * Append-only record of what this server sends to the Internet Archive and what
  * comes back: one JSON object per line, one file per month. It stays on this computer.
@@ -81,7 +88,7 @@ export class RequestLog {
   request({ started, ...entry }: Omit<RequestEntry, 'type' | 't' | 'session' | 'version' | 'tool' | 'call'> & { started: number }): void {
     const context = this.context.getStore();
     if (context) context.requests++;
-    this.write({ type: 'request', ...this.stamp(started), tool: context?.tool, call: context?.call, ...entry });
+    this.write({ type: 'request', ...this.stamp(started), tool: context?.tool, call: context?.call, ...entry, url: withoutLogin(entry.url) });
   }
 
   /** Entries since a time, oldest first */
@@ -119,7 +126,7 @@ export class RequestLog {
 
   private write(entry: LogEntry): void {
     try {
-      appendFileSync(join(this.dir, this.fileName(entry.t)), JSON.stringify(entry) + '\n');
+      appendFileSync(join(this.dir, this.fileName(entry.t)), JSON.stringify(entry) + '\n', { mode: 0o600 });
     } catch (error) {
       // A missing log must never break a tool call
       if (!this.warned) console.error('Request log is not being written:', error);

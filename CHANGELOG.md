@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `wayback_compare_snapshots` reports the captures actually served
 - A failed bulk lookup is no longer reported as "not archived"
 - `wayback_check_availability` and bulk check use the index when the availability service is down
+- A capture that is itself an error page returns `ARCHIVED_ERROR` instead of being retried or taken for a block
 - Snapshot lists and timelines set `truncated` when cut off
 - `wayback_extract_links` reports the capture actually served
 - Weekly timelines compare one capture a week

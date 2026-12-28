@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { server, stub, PAGE_URL, TS, TS2, BLOCK_PAGE, PAGE } from './helpers.mjs';
 
@@ -121,4 +121,13 @@ test('the report counts by send time, and failed bulk checks as failures', async
   assert.equal(r.tools.wayback_bulk_check.answeredFromCache, 0);
   assert.deepEqual(r.tools.wayback_bulk_check.errors, { CHECKS_FAILED: 2 });
   assert.equal(r.tools.wayback_usage_report, undefined);
+});
+
+test('the log is readable only by its owner and holds no sign-in details', async () => {
+  const s = await server();
+  stub(() => new Response(PAGE, { status: 200 }));
+  await s.run('wayback_get_snapshot_content', { url: 'http://user:secret@example.com/', timestamp: TS });
+  const file = readdirSync(s.dir).find((f) => f.startsWith('requests-'));
+  assert.equal(statSync(join(s.dir, file)).mode & 0o077, 0);
+  assert.doesNotMatch(readFileSync(join(s.dir, file), 'utf8'), /secret/);
 });
