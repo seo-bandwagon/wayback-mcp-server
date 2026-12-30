@@ -19,6 +19,7 @@ for (const [name, reply] of Object.entries({
   'a block': blocked,
   'a rate limit': () => new Response('slow down', { status: 429 }),
   'an outage': () => new Response('', { status: 503 }),
+  'a server error': () => new Response('', { status: 502 }),
   'a timeout': () => { throw new DOMException('late', 'TimeoutError'); },
   'no connection': () => { throw new TypeError('fetch failed'); }
 })) {
@@ -105,7 +106,7 @@ test('when both archives fail, the Archive\'s refusal comes first and both are d
   const { error } = await content(s);
   assert.equal(error.code, 'BLOCKED');
   assert.match(error.message, /info@archive\.org.*Common Crawl holds no copy/);
-  assert.equal(error.details.commonCrawl.code, 'NOT_FOUND');
+  assert.deepEqual(error.details.commonCrawl, { code: 'NOT_FOUND', crawlsChecked: ['CC-MAIN-2018-05'] });
 });
 
 test('compare takes both versions from one archive, also when only the second is refused', async () => {
@@ -197,7 +198,8 @@ test('a page is found anywhere in a large index, and places looked at are rememb
     assert.equal(r.source, 'commoncrawl', `capture ${i}: ${r.error?.message}`);
     counts.push(crawl.requests.length - before);
   }
-  assert.ok(counts[2] < counts[0], `requests per page: ${counts}`);
+  // The neighbour needs no search at all: the last window, the two blocks around the page's start, the page
+  assert.equal(counts[2], 4, `requests per page: ${counts}`);
   assert.equal((await content(s, { url: 'http://example.com/04321-nope', source: 'commoncrawl' })).error.code, 'NOT_FOUND');
 });
 
@@ -309,6 +311,13 @@ test('index keys match real rows of Common Crawl\'s index', () => {
   assert.equal(surtKey('seobandwagon.com'), 'com,seobandwagon)/');
   assert.equal(surtKey('https://WWW.Example.com:443/#top'), 'com,example)/');
   assert.equal(surtKey('not a url'), null);
+  // Ordered by name, then value, as the index's own library does
+  assert.equal(surtKey('http://example.com/list?id2=3&id=1'), 'com,example)/list?id=1&id2=3');
+  assert.equal(surtKey('http://example.com/?p-size=2&p=2&p=1&p'), 'com,example)/?p&p=1&p=2&p-size=2');
+  const session = '0123456789abcdef0123456789abcdef';
+  assert.equal(surtKey(`http://example.com/a;jsessionid=${session}?b=1`), 'com,example)/a?b=1');
+  assert.equal(surtKey(`http://example.com/a?b=1&PHPSESSID=${session}&c=2`), 'com,example)/a?b=1&c=2');
+  assert.equal(surtKey('http://example.com//a///b/'), 'com,example)/a/b');
 });
 
 test('a page is decoded by its declared character set', () => {
@@ -316,6 +325,14 @@ test('a page is decoded by its declared character set', () => {
   assert.equal(read(Buffer.from('caf\xe9', 'latin1'), 'Content-Type: text/html; charset=iso-8859-1'), 'café');
   assert.match(read(Buffer.from('<meta charset="windows-1252">\x93caf\xe9\x94', 'latin1'), 'Content-Type: text/html'), /“café”/);
   assert.equal(read('café', 'Content-Type: text/html; charset=nonsense'), 'café');
+  assert.match(read('<meta charset="utf-16">café', 'Content-Type: text/html'), /café$/);
+  assert.equal(read('\ufeffcafé', 'Content-Type: text/html; charset=iso-8859-1'), 'café');
+  assert.equal(read(Buffer.from('\ufeffcafé', 'utf16le'), 'Content-Type: text/html'), 'café');
+
+  const started = performance.now();
+  read('<meta charset='.repeat(20) + ' '.repeat(4000), 'Content-Type: text/html');
+  read('x', `Content-Type: text/html; charset=${' '.repeat(200000)};`);
+  assert.ok(performance.now() - started < 300, 'hostile text must not stall the server');
 });
 
 test('records: packed bodies are unpacked, cut-off pages marked, wrong or damaged ones refused', async () => {
@@ -332,4 +349,113 @@ test('records: packed bodies are unpacked, cut-off pages marked, wrong or damage
   const r = await content(s, { source: 'commoncrawl' });
   assert.equal(r.truncated, true);
   assert.match(r.note, /cut off/);
+});
+
+test('source is honoured by compare, analyze and extract links', async () => {
+  const calls = {
+    wayback_compare_snapshots: { url: PAGE_URL, timestamp1: TS, timestamp2: TS2 },
+    wayback_analyze_changes: { url: PAGE_URL, beforeDate: '2018-02-03', afterDate: '2018-03-10' },
+    wayback_extract_links: { url: PAGE_URL, timestamp: TS }
+  };
+  for (const [tool, args] of Object.entries(calls)) {
+    const s = await server();
+    const crawl = fakeCrawl(TWO);
+    stub(nothing, crawl.respond);
+    assert.equal((await s.run(tool, { ...args, source: 'commoncrawl' })).source, 'commoncrawl', tool);
+
+    const asked = crawl.requests.length;
+    stub((url) => isCdx(url) ? cdx(['timestamp', 'original', 'statuscode'], [[TS, PAGE_URL, '200']]) : blocked(), crawl.respond);
+    assert.equal((await s.run(tool, { ...args, source: 'wayback' })).error.code, 'BLOCKED', tool);
+    assert.equal(crawl.requests.length, asked, tool);
+  }
+});
+
+test('versions are never returned in reverse order after a crawl fails once', async () => {
+  const s = await server();
+  let failures = 0;
+  const crawl = fakeCrawl(TWO, { fail: (path) => path.includes('2018-05') && failures++ === 0 ? new Response('', { status: 500 }) : undefined });
+  stub(nothing, crawl.respond);
+  const args = { url: PAGE_URL, beforeDate: '2018-02-01', afterDate: '2018-02-05', source: 'commoncrawl' };
+  assert.match((await s.run('wayback_analyze_changes', args)).error.message, /wrong order/);
+  assert.equal((await s.run('wayback_analyze_changes', args)).beforeSnapshot.timestamp, '20180130000000');
+});
+
+test('a result from a further crawl says that a closer one did not answer', async () => {
+  const s = await server();
+  stub(nothing, fakeCrawl(TWO, { fail: (path) => path.includes('2018-05') ? new Response('', { status: 500 }) : undefined }).respond);
+  const r = await content(s, { source: 'commoncrawl' });
+  assert.equal(r.crawl, 'CC-MAIN-2018-10');
+  assert.match(r.note, /closer crawl did not answer \(CC-MAIN-2018-05\)/);
+});
+
+test('compare does not go ahead when Common Crawl lacks one version', async () => {
+  const s = await server();
+  const crawls = { 'CC-MAIN-2018-05': [at('20180130000000')] };
+  for (const id of ['2020-05', '2020-10', '2020-16']) crawls[`CC-MAIN-${id}`] = [near('a')];
+  stub(blocked, fakeCrawl(crawls).respond);
+  const { error } = await s.run('wayback_compare_snapshots', { url: PAGE_URL, timestamp1: TS, timestamp2: '20200301000000' });
+  assert.equal(error.code, 'BLOCKED');
+  assert.equal(error.details.commonCrawl.code, 'NOT_FOUND');
+});
+
+test('the closest capture wins across two index blocks', async () => {
+  const s = await server();
+  stub(nothing, fakeCrawl({ 'CC-MAIN-2018-05': [near('a'), at('20180127000000'), at('20180203000000'), near('z')] }).respond);
+  assert.equal((await content(s, { source: 'commoncrawl' })).timestamp, '20180203000000');
+});
+
+test('pages with very long addresses are found', async () => {
+  const many = Array.from({ length: 300 }, (_, i) => near(`${String(i).padStart(5, '0')}-${'x'.repeat(2500)}`));
+  const s = await server();
+  stub(nothing, fakeCrawl({ 'CC-MAIN-2018-05': many }, { blockLines: 1 }).respond);
+  for (const { url } of many) assert.equal((await content(s, { url, source: 'commoncrawl' })).source, 'commoncrawl', url.slice(0, 30));
+});
+
+test('a 429 from Common Crawl is handled like a 503; a dropped connection pauses nothing', async () => {
+  const run = async (reply) => {
+    const s = await server();
+    const crawl = fakeCrawl(TWO, { fail: (path) => path === 'collinfo.json' ? undefined : reply() });
+    stub(nothing, crawl.respond);
+    const { error } = await content(s, { source: 'commoncrawl' });
+    return { s, code: error.code, pause: s.client.getRateLimiter().pausedUntil('commoncrawl') };
+  };
+  const busy = await run(() => new Response('', { status: 429 }));
+  assert.deepEqual(busy.s.waits, [5000]);
+  assert.ok(busy.pause - Date.now() <= 10 * 60e3);
+  const dropped = await run(() => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) }); });
+  assert.equal(dropped.code, 'API_ERROR');
+  assert.equal(dropped.pause, null);
+});
+
+test('replies without a size, and pages listed as over 20 MB, are not read', async () => {
+  const s = await server();
+  stub(nothing, fakeCrawl(TWO, { fail: (path) => path === 'collinfo.json' ? undefined : new Response('x', { status: 206 }) }).respond);
+  assert.equal((await content(s, { source: 'commoncrawl' })).error.code, 'API_ERROR');
+
+  const other = await server();
+  const crawl = fakeCrawl({ 'CC-MAIN-2018-05': [at('20180130000000', { length: 21 * 1024 * 1024 })] });
+  stub(nothing, crawl.respond);
+  assert.match((await content(other, { source: 'commoncrawl' })).error.message, /too large/);
+  assert.ok(crawl.requests.every((r) => !r.path.startsWith('crawl-data/')));
+});
+
+test('Wayback results give their distance from the date too', async () => {
+  const s = await server();
+  stub(() => {
+    const reply = new Response(PAGE, { status: 200 });
+    Object.defineProperty(reply, 'url', { value: `https://web.archive.org/web/${TS2}id_/${PAGE_URL}` });
+    return reply;
+  });
+  assert.equal((await content(s)).daysFromRequested, 35);
+  assert.equal((await s.run('wayback_extract_links', { url: PAGE_URL, timestamp: TS })).daysFromRequested, 35);
+});
+
+test('how busy we were before a refusal counts only the archive that refused', async () => {
+  const s = await server();
+  stub(blocked, fakeCrawl(TWO).respond);
+  await content(s, { source: 'commoncrawl' });
+  await content(s, { timestamp: TS2 });
+  const [refusal] = (await s.run('wayback_usage_report', {})).refusals;
+  assert.equal(refusal.endpoint, 'content');
+  assert.equal(refusal.requestsInMinuteBefore, 0);
 });

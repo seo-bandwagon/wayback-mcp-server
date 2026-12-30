@@ -31,6 +31,7 @@ export interface CrawlPage {
   timestamp: string;
   crawl: string;
   truncated: boolean;
+  skippedCrawls?: string[];  // closer crawls that did not answer
 }
 
 /** What is known of a cluster.idx: its size, and the entry found at each place looked at */
@@ -63,7 +64,10 @@ export class CommonCrawl {
       try {
         const rows = await this.findRows(id, key);
         const row = rows.sort((a, b) => daysBetween(a.timestamp, timestamp) - daysBetween(b.timestamp, timestamp))[0];
-        if (row) return await this.readPage(id, row);
+        if (row) {
+          const page = await this.readPage(id, row);
+          return crawlsFailed.length > 0 ? { ...page, skippedCrawls: crawlsFailed.map(c => c.crawl) } : page;
+        }
         crawlsChecked.push(id);
       } catch (error) {
         if (!(error instanceof WaybackApiError)) throw error;
@@ -119,11 +123,10 @@ export class CommonCrawl {
     const cached = cache.get<Row[]>(cacheKey);
     if (cached) return cached;
 
-    let rows: Row[] = [];
+    const rows: Row[] = [];
     for (const { file, offset, length } of await this.findBlocks(crawl, key)) {
       const { bytes } = await this.client.getCrawlRange(`${this.indexPath(crawl)}${file}`, offset, offset + length - 1);
-      rows = this.readBlock(bytes, key);
-      if (rows.length > 0) break;
+      rows.push(...this.readBlock(bytes, key));
     }
     cache.set(cacheKey, rows, CACHE_TTL.CRAWL_INDEX);
     return rows;
@@ -171,13 +174,17 @@ export class CommonCrawl {
       cache.set(cacheKey, probes, CACHE_TTL.CRAWL_INDEX);  // keep what was found, also when interrupted
     }
 
-    const end = Math.min(high + PROBE_BYTES, probes.size);
-    const { bytes } = await this.client.getCrawlRange(path, low, end - 1);
-    const lines = bytes.toString('latin1').split('\n');
-    if (low > 0) lines.shift();                       // starts mid-line
-    if (end < probes.size || lines.at(-1) === '') lines.pop();  // ends mid-line, or after the last line
-
-    const next = lines.findIndex(line => line >= target);
+    let lines: string[];
+    let next: number;
+    for (let extra = PROBE_BYTES; ; extra *= 4) {
+      const end = Math.min(high + extra, probes.size);
+      const { bytes } = await this.client.getCrawlRange(path, low, end - 1);
+      lines = bytes.toString('latin1').split('\n');
+      if (low > 0) lines.shift();                       // starts mid-line
+      if (end < probes.size || lines.at(-1) === '') lines.pop();  // ends mid-line, or after the last line
+      next = lines.findIndex(line => line >= target);
+      if (next !== -1 || end === probes.size) break;    // very long addresses can need a further look
+    }
     const last = (next === -1 ? lines.length : next) - 1;
     return [lines[last], lines[last + 1]?.startsWith(target) ? lines[last + 1] : undefined]
       .filter(line => line !== undefined)

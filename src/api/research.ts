@@ -2,7 +2,7 @@ import type { WaybackClient } from './client.js';
 import { CdxApi } from './cdx.js';
 import { SnapshotsApi } from './snapshots.js';
 import { WaybackApiError, ERROR_CODES, SiteUrlsQuerySchema, SnapshotContentQuerySchema } from '../types/index.js';
-import type { CrawlOrigin, Page, PageSource } from '../types/index.js';
+import type { PageOrigin, Page, PageSource } from '../types/index.js';
 
 export interface ExtractLinksParams {
   url: string;
@@ -11,7 +11,7 @@ export interface ExtractLinksParams {
   source?: PageSource;
 }
 
-export interface ExtractLinksResult extends CrawlOrigin {
+export interface ExtractLinksResult extends PageOrigin {
   url: string;
   timestamp: string;
   source: Page['source'];

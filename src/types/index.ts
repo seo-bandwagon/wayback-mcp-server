@@ -81,8 +81,8 @@ export interface SnapshotsResponse {
 export const PageSourceSchema = z.enum(['auto', 'wayback', 'commoncrawl']);
 export type PageSource = z.infer<typeof PageSourceSchema>;
 
-/** What a result says about a page that came from Common Crawl */
-export interface CrawlOrigin {
+/** What a result says about where a page came from. Only the distance is given for Wayback pages. */
+export interface PageOrigin {
   crawl?: string;
   daysFromRequested?: number;
   truncated?: boolean;
@@ -124,9 +124,10 @@ export interface Page {
   source: 'wayback' | 'commoncrawl';
   crawl?: string;
   truncated?: boolean;
+  skippedCrawls?: string[];  // closer crawls that did not answer
 }
 
-export interface SnapshotContentResponse extends CrawlOrigin {
+export interface SnapshotContentResponse extends PageOrigin {
   url: string;
   timestamp: string;
   formattedDate: string;
@@ -202,12 +203,12 @@ export interface StructureChange {
 export interface CompareSnapshotsResponse {
   url: string;
   source: Page['source'];
-  snapshot1: CrawlOrigin & {
+  snapshot1: PageOrigin & {
     timestamp: string;
     formattedDate: string;
     requestedTimestamp?: string;
   };
-  snapshot2: CrawlOrigin & {
+  snapshot2: PageOrigin & {
     timestamp: string;
     formattedDate: string;
     requestedTimestamp?: string;
@@ -345,13 +346,13 @@ export interface SEOImpactAnalysis {
 export interface AnalyzeChangesResponse {
   url: string;
   source: Page['source'];
-  beforeSnapshot: CrawlOrigin & {
+  beforeSnapshot: PageOrigin & {
     timestamp: string;
     formattedDate: string;
     requestedDate: string;
     daysFromRequested: number;
   };
-  afterSnapshot: CrawlOrigin & {
+  afterSnapshot: PageOrigin & {
     timestamp: string;
     formattedDate: string;
     requestedDate: string;

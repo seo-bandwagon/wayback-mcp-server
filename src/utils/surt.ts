@@ -25,6 +25,16 @@ function escapeOnce(text: string): string {
   return bytes.replace(/[\x00-\x20\x7f-\xff#%]/g, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'));
 }
 
+/** The index orders ?id=1&id2=3 by name first, which sorting the whole text would not: "2" comes before "=" */
+function byNameThenValue(a: string, b: string): number {
+  const [[nameA, valueA], [nameB, valueB]] = [a, b].map(arg => {
+    const at = arg.indexOf('=');
+    return at === -1 ? [arg, ''] : [arg.slice(0, at), arg.slice(at)];  // no value sorts before an empty one
+  });
+  if (nameA !== nameB) return nameA < nameB ? -1 : 1;
+  return valueA < valueB ? -1 : valueA > valueB ? 1 : 0;
+}
+
 /**
  * The key a page has in Common Crawl's index: https://www.example.com/A?b=1 is com,example)/a?b=1.
  * Null when the address cannot be looked up.
@@ -46,7 +56,7 @@ export function surtKey(input: string): string | null {
 
   let query = escapeOnce(url.search.slice(1)).toLowerCase();
   query = dropSession(query, QUERY_SESSION);
-  if (query) query = '?' + query.split('&').sort().join('&');
+  if (query) query = '?' + query.split('&').sort(byNameThenValue).join('&');
 
   return `${host.split('.').reverse().join(',')}${url.port ? `:${url.port}` : ''})${path}${query}`;
 }

@@ -91,6 +91,7 @@ Every request to the Archive must go through `client.get()` or `client.getCdx()`
 - All pages of one call come from the same archive. Two crawlers can be shown different pages, which would look like a change.
 - Results give the date of the copy served, its `source`, and `daysFromRequested`.
 - `NOT_FOUND` means every crawl that was checked answered. A crawl that did not answer gives another code and is listed in `crawlsFailed`.
+- A comparison whose copies come back in the wrong order is an error, never a reversed result.
 - When both archives fail, the error is the Archive's, with Common Crawl's in `details.commonCrawl`.
 - Pages are found by a binary search of a crawl's `cluster.idx`. Its lookup server (`index.commoncrawl.org`) is used only for the list of crawls: it is overloaded and blocks heavy users.
 - `wayback_research_domain` does not use the fallback.
@@ -271,7 +272,7 @@ Conservative limits respecting archive.org policies:
 
 The limits hold for all sessions on one computer together: every open Claude session runs its own copy of this server, and they share `limits.json`. The limiter waits when a limit is reached.
 
-After a `BLOCKED` reply that endpoint is paused for all sessions for one hour, then one new try is allowed. Common Crawl gets one retry after 5 seconds on HTTP 503 or 429, then a 10-minute pause; HTTP 403 or a refused connection pauses it for 24 hours.
+After a `BLOCKED` reply that endpoint is paused for all sessions for one hour, then one new try is allowed. Common Crawl gets one retry after 5 seconds on HTTP 503 or 429, then a 10-minute pause; HTTP 403 or a refused connection pauses it for 24 hours. This is about the download host; when the list of crawls cannot be fetched, the one shipped in `crawl-list.ts` is used and nothing is paused.
 
 ### Request Log
 

@@ -10,7 +10,7 @@ import type {
   SnapshotContentResponse,
   SnapshotMetadata,
   ParsedContent,
-  CrawlOrigin,
+  PageOrigin,
   Page,
   PageSource,
   WaybackError
@@ -65,6 +65,14 @@ export class SnapshotsApi {
       for (const date of dates) {
         pages.push({ ...await this.commonCrawl.findPage(url, normalizeTimestamp(date)), source: 'commoncrawl' });
       }
+      // When a crawl fails for one date and answers for the next, the earlier date can get the later copy
+      if (dates.length === 2 && normalizeTimestamp(dates[0]) <= normalizeTimestamp(dates[1]) && pages[0].timestamp > pages[1].timestamp) {
+        throw new WaybackApiError({
+          code: ERROR_CODES.API_ERROR,
+          message: 'A Common Crawl index did not answer for one of the dates, so the copies found are in the wrong order to compare. Try again.',
+          details: { found: pages.map(p => p.timestamp) }
+        });
+      }
       return { pages, refusal };
     } catch (error) {
       if (!refusal) throw error;
@@ -77,15 +85,14 @@ export class SnapshotsApi {
     }
   }
 
-  /** What a result has to say about a page from Common Crawl; nothing for a Wayback one */
-  origin(url: string, page: Page, date?: string): CrawlOrigin {
-    if (page.source === 'wayback') return {};
+  /** How far a page is from the date asked for and, for Common Crawl, which copy it is */
+  origin(url: string, page: Page, date?: string): PageOrigin {
+    const distance = date ? { daysFromRequested: daysBetween(normalizeTimestamp(date), page.timestamp) } : {};
+    if (page.source === 'wayback') return distance;
     return {
       crawl: page.crawl,
-      ...(date && {
-        daysFromRequested: daysBetween(normalizeTimestamp(date), page.timestamp),
-        waybackBrowserUrl: this.client.getSnapshotUrl(normalizeTimestamp(date), url)
-      }),
+      ...distance,
+      ...(date && { waybackBrowserUrl: this.client.getSnapshotUrl(normalizeTimestamp(date), url) }),
       ...(page.truncated && { truncated: true })
     };
   }
@@ -95,13 +102,15 @@ export class SnapshotsApi {
     if (pages[0].source === 'wayback') return undefined;
     const what = pages.length > 1 ? 'both versions are Common Crawl\'s copies' : 'this is Common Crawl\'s copy';
     const refused = refusal && (refusal.code === ERROR_CODES.BLOCKED || refusal.code === ERROR_CODES.RATE_LIMITED);
+    const skipped = [...new Set(pages.flatMap(p => p.skippedCrawls ?? []))];
     const days = dates.map((date, i) => daysBetween(normalizeTimestamp(date), pages[i].timestamp));
     const distance = days.length > 0
       ? `, ${days.join(' and ')} ${days.length === 1 && days[0] === 1 ? 'day' : 'days'} from the ${days.length > 1 ? 'dates' : 'date'} requested`
       : '';
     return (refusal ? `The Internet Archive ${refused ? 'refused this page' : 'did not answer'}, so ${what}` : what[0].toUpperCase() + what.slice(1)) +
       `${distance}.` +
-      (pages.some(p => p.truncated) ? ' A page was too large for Common Crawl and is cut off.' : '');
+      (pages.some(p => p.truncated) ? ' Common Crawl\'s copy is cut off.' : '') +
+      (skipped.length > 0 ? ` A closer crawl did not answer (${skipped.join(', ')}), so there may be a closer copy.` : '');
   }
 
   /**

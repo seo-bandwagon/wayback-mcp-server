@@ -75,11 +75,11 @@ export function fakeCrawl(crawls, { blockLines = 2, fail = () => undefined } = {
   const files = new Map();
   const requests = [];
   for (const [id, captures] of Object.entries(crawls)) {
-    const lines = captures.map(({ key, timestamp, url = PAGE_URL, title = timestamp, status = '200', mime = 'text/html', record }) => {
+    const lines = captures.map(({ key, timestamp, url = PAGE_URL, title = timestamp, status = '200', mime = 'text/html', record, length }) => {
       const filename = `crawl-data/${id}/${files.size}.warc.gz`;
       const data = record ?? warc(url, HTML(title));
       files.set(filename, Buffer.concat([Buffer.alloc(7), data]));
-      return `${key} ${timestamp} ${JSON.stringify({ url, mime, 'mime-detected': mime, status, length: String(data.length), offset: '7', filename })}`;
+      return `${key} ${timestamp} ${JSON.stringify({ url, mime, 'mime-detected': mime, status, length: String(length ?? data.length), offset: '7', filename })}`;
     }).sort();
     const dir = `cc-index/collections/${id}/indexes/`;
     const blocks = [];

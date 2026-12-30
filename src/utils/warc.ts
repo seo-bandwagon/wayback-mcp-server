@@ -5,6 +5,7 @@ import { WaybackApiError, ERROR_CODES } from '../types/index.js';
 const MAX_BYTES = 20 * 1024 * 1024;
 // Where a page has to declare its character set
 const CHARSET_SCAN_BYTES = 4096;
+const HEADER_SCAN_CHARS = 200;
 
 const unreadable = (reason: string) => new WaybackApiError({
   code: ERROR_CODES.PARSE_ERROR,
@@ -33,13 +34,18 @@ function header(head: string, name: string): string | undefined {
   return head.split('\r\n').find(line => line.toLowerCase().startsWith(prefix))?.slice(prefix.length).trim();
 }
 
+/** Decode as a browser would: byte order mark, then the server's word, then the page's own */
 function decode(body: Buffer, contentType: string): string {
-  const declared = /charset\s*=\s*["']?\s*([\w-]+)/i;
-  const label = contentType.match(declared)?.[1]
-    ?? body.toString('latin1', 0, CHARSET_SCAN_BYTES).match(/<meta[^>]+charset\s*=\s*["']?\s*([\w-]+)/i)?.[1]
-    ?? 'utf-8';
+  if (body.length >= 2 && body[0] === 0xff && body[1] === 0xfe) return new TextDecoder('utf-16le').decode(body);
+  if (body.length >= 2 && body[0] === 0xfe && body[1] === 0xff) return new TextDecoder('utf-16be').decode(body);
+  if (body.length >= 3 && body[0] === 0xef && body[1] === 0xbb && body[2] === 0xbf) return new TextDecoder().decode(body);
+
+  const served = contentType.slice(0, HEADER_SCAN_CHARS).match(/charset\s{0,9}=\s{0,9}["']?([\w-]+)/i)?.[1];
+  const declared = body.toString('latin1', 0, CHARSET_SCAN_BYTES)
+    .match(/<meta[^>]{1,300}?charset\s{0,9}=\s{0,9}["']?([\w-]+)/i)?.[1]
+    ?.replace(/^utf-16.*$/i, 'utf-8');  // a page whose declaration can be read this way is not UTF-16
   try {
-    return new TextDecoder(label).decode(body);
+    return new TextDecoder(served ?? declared ?? 'utf-8').decode(body);
   } catch {
     return new TextDecoder().decode(body);  // a character set that does not exist
   }

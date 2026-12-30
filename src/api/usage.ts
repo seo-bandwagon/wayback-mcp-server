@@ -7,6 +7,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 const isRefusal = (r: RequestEntry) => r.outcome === 'blocked' || r.outcome === 'rate_limited';
+const isCrawl = (r: RequestEntry) => r.endpoint === 'commoncrawl';
 const time = (r: { t: string }) => Date.parse(r.t);
 
 function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
@@ -36,7 +37,7 @@ export function usageReport(client: WaybackClient, days: number) {
   const entries = client.log.read(since - DAY);
   const all = entries.filter((e): e is RequestEntry => e.type === 'request');
   const recent = all.filter(r => time(r) >= since);
-  const requests = recent.filter(r => r.endpoint !== 'commoncrawl');
+  const requests = recent.filter(r => !isCrawl(r));
   const calls = entries.filter((e): e is ToolEntry =>
     e.type === 'tool' && time(e) >= since && e.tool !== 'wayback_usage_report');
 
@@ -64,7 +65,8 @@ export function usageReport(client: WaybackClient, days: number) {
     const before = previous.get(r.endpoint);
     previous.set(r.endpoint, r);
     if (!isRefusal(r) || (before && isRefusal(before)) || time(r) < since) continue;
-    const sentWithin = (ms: number) => all.filter(o => o !== r && time(o) <= time(r) && time(o) > time(r) - ms).length;
+    // Only what the same archive received
+    const sentWithin = (ms: number) => all.filter(o => o !== r && isCrawl(o) === isCrawl(r) && time(o) <= time(r) && time(o) > time(r) - ms).length;
     refusals.push({
       time: r.t,
       endpoint: r.endpoint,
