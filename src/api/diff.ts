@@ -3,7 +3,7 @@ import type { WaybackClient } from './client.js';
 import { CdxApi } from './cdx.js';
 import { SnapshotsApi } from './snapshots.js';
 import { daysBetween, normalizeTimestamp, formatTimestamp } from '../utils/date.js';
-import { arraysEqual, getStructuredDataTypes, truncateText } from '../utils/html-parser.js';
+import { arraysEqual, getStructuredDataTypes, parseHtml, truncateText } from '../utils/html-parser.js';
 import { WaybackApiError, ERROR_CODES } from '../types/index.js';
 import type {
   CompareSnapshotsQuery,
@@ -20,6 +20,8 @@ import type {
   ParsedContent
 } from '../types/index.js';
 
+const SAME_CAPTURE = 'Both dates lead to the same capture, so there is nothing to compare.';
+
 export class DiffService {
   private cdxApi: CdxApi;
   private snapshotsApi: SnapshotsApi;
@@ -34,8 +36,11 @@ export class DiffService {
    */
   async compareSnapshots(params: CompareSnapshotsQuery): Promise<CompareSnapshotsResponse> {
     // Fetch both snapshots
-    const content1 = await this.snapshotsApi.getParsedContent(params.url, params.timestamp1);
-    const content2 = await this.snapshotsApi.getParsedContent(params.url, params.timestamp2);
+    const dates = [params.timestamp1, params.timestamp2];
+    const read = await this.snapshotsApi.read(params.url, params.source, dates);
+    const [page1, page2] = read.pages;
+    const content1 = { ...parseHtml(page1.html, params.url), timestamp: page1.timestamp };
+    const content2 = { ...parseHtml(page2.html, params.url), timestamp: page2.timestamp };
 
     const compareAll = params.compareElements?.includes('all') ?? true;
     const changes: CompareSnapshotsResponse['changes'] = {};
@@ -113,25 +118,31 @@ export class DiffService {
     const requested1 = normalizeTimestamp(params.timestamp1);
     const requested2 = normalizeTimestamp(params.timestamp2);
 
+    const note = [
+      this.snapshotsApi.originNote(read, dates),
+      content1.timestamp === content2.timestamp && requested1 !== requested2 && SAME_CAPTURE
+    ].filter(Boolean).join(' ');
+
     return {
       url: params.url,
+      source: page1.source,
       snapshot1: {
         timestamp: content1.timestamp,
         formattedDate: formatTimestamp(content1.timestamp),
-        ...(content1.timestamp !== requested1 && { requestedTimestamp: params.timestamp1 })
+        ...(content1.timestamp !== requested1 && { requestedTimestamp: params.timestamp1 }),
+        ...this.snapshotsApi.origin(params.url, page1, params.timestamp1)
       },
       snapshot2: {
         timestamp: content2.timestamp,
         formattedDate: formatTimestamp(content2.timestamp),
-        ...(content2.timestamp !== requested2 && { requestedTimestamp: params.timestamp2 })
+        ...(content2.timestamp !== requested2 && { requestedTimestamp: params.timestamp2 }),
+        ...this.snapshotsApi.origin(params.url, page2, params.timestamp2)
       },
       daysBetween: days,
       hasChanges,
       changes,
       summary: this.generateSummary(changes, days),
-      ...(content1.timestamp === content2.timestamp && requested1 !== requested2 && {
-        note: 'Both timestamps lead to the same capture, so there is nothing to compare'
-      })
+      ...(note && { note })
     };
   }
 
@@ -143,19 +154,22 @@ export class DiffService {
     const beforeTs = normalizeTimestamp(params.beforeDate);
     const afterTs = normalizeTimestamp(params.afterDate);
 
-    const beforeSnapshot = await this.cdxApi.findCapture(params.url, beforeTs);
-    const afterSnapshot = await this.cdxApi.findCapture(params.url, afterTs);
-
-    if (!beforeSnapshot || !afterSnapshot) {
-      throw new WaybackApiError({
-        code: ERROR_CODES.NOT_FOUND,
-        message: `No archived snapshots found for ${params.url}`
-      });
-    }
-
-    // Fetch content for both snapshots
-    const beforeContent = await this.snapshotsApi.getParsedContent(params.url, beforeSnapshot.timestamp);
-    const afterContent = await this.snapshotsApi.getParsedContent(params.url, afterSnapshot.timestamp);
+    const dates = [beforeTs, afterTs];
+    const read = await this.snapshotsApi.read(params.url, params.source, dates, async () => {
+      const before = await this.cdxApi.findCapture(params.url, beforeTs);
+      const after = await this.cdxApi.findCapture(params.url, afterTs);
+      if (!before || !after) {
+        throw new WaybackApiError({
+          code: ERROR_CODES.NOT_FOUND,
+          message: `No archived snapshots found for ${params.url}`
+        });
+      }
+      return [before.timestamp, after.timestamp];
+    });
+    // The captures served, which can differ from the ones the index named
+    const [beforeSnapshot, afterSnapshot] = read.pages;
+    const beforeContent = parseHtml(beforeSnapshot.html, params.url);
+    const afterContent = parseHtml(afterSnapshot.html, params.url);
 
     // Build detailed change analysis
     const changes = this.buildDetailedChanges(beforeContent, afterContent);
@@ -167,15 +181,23 @@ export class DiffService {
     const beforeDays = daysBetween(beforeTs, beforeSnapshot.timestamp);
     const afterDays = daysBetween(afterTs, afterSnapshot.timestamp);
 
+    const note = [
+      this.snapshotsApi.originNote(read, dates),
+      beforeSnapshot.timestamp === afterSnapshot.timestamp && beforeTs !== afterTs && SAME_CAPTURE
+    ].filter(Boolean).join(' ');
+
     return {
       url: params.url,
+      source: beforeSnapshot.source,
       beforeSnapshot: {
+        ...this.snapshotsApi.origin(params.url, beforeSnapshot, beforeTs),
         timestamp: beforeSnapshot.timestamp,
         formattedDate: formatTimestamp(beforeSnapshot.timestamp),
         requestedDate: params.beforeDate,
         daysFromRequested: beforeDays
       },
       afterSnapshot: {
+        ...this.snapshotsApi.origin(params.url, afterSnapshot, afterTs),
         timestamp: afterSnapshot.timestamp,
         formattedDate: formatTimestamp(afterSnapshot.timestamp),
         requestedDate: params.afterDate,
@@ -184,7 +206,8 @@ export class DiffService {
       seoImpactAnalysis,
       changes,
       recommendations: this.generateRecommendations(changes, seoImpactAnalysis),
-      correlationNotes: this.generateCorrelationNotes(changes, seoImpactAnalysis)
+      correlationNotes: this.generateCorrelationNotes(changes, seoImpactAnalysis),
+      ...(note && { note })
     };
   }
 

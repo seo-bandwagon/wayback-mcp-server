@@ -1,36 +1,118 @@
 import type { WaybackClient } from './client.js';
 import { CACHE_TTL } from '../cache/cache.js';
-import { formatTimestamp, normalizeTimestamp } from '../utils/date.js';
+import { CommonCrawl } from './commoncrawl.js';
+import { daysBetween, formatTimestamp, normalizeTimestamp } from '../utils/date.js';
+import { formatError } from '../utils/errors.js';
 import { parseHtml, truncateText } from '../utils/html-parser.js';
 import { WaybackApiError, ERROR_CODES } from '../types/index.js';
 import type {
   SnapshotContentQuery,
   SnapshotContentResponse,
   SnapshotMetadata,
-  ParsedContent
+  ParsedContent,
+  CrawlOrigin,
+  Page,
+  PageSource,
+  WaybackError
 } from '../types/index.js';
 
-interface Page {
-  html: string;
-  timestamp: string;  // of the capture served, which can differ from the one asked for
+export interface PagesRead {
+  pages: Page[];
+  /** Why the Internet Archive was not used, when Common Crawl stepped in for it */
+  refusal?: { code: string; message: string };
+}
+
+/** Whether the Internet Archive is not serving pages, as opposed to not having this one */
+function isNotServing(error: unknown): boolean {
+  if (!(error instanceof WaybackApiError)) return error instanceof TypeError;  // fetch() could not connect
+  if (error.code === ERROR_CODES.API_ERROR) return Number(error.details?.status) >= 500;
+  return error.code === ERROR_CODES.BLOCKED || error.code === ERROR_CODES.RATE_LIMITED || error.code === ERROR_CODES.TIMEOUT;
 }
 
 export class SnapshotsApi {
   private client: WaybackClient;
+  private commonCrawl: CommonCrawl;
 
   constructor(client: WaybackClient) {
     this.client = client;
+    this.commonCrawl = new CommonCrawl(client);
   }
 
   /**
-   * Fetch an archived page. Captures never change, so every tool shares one cached copy.
+   * Read the captures of a page closest to one or more dates. All of them come from the same
+   * archive: two crawlers can be shown different pages, which would look like a change.
+   * `locate` finds the Wayback captures to read, where those are not simply the dates.
    */
-  async getPage(url: string, requested: string): Promise<Page> {
+  async read(url: string, source: PageSource, dates: string[], locate?: () => Promise<string[]>): Promise<PagesRead> {
+    let refusal: PagesRead['refusal'];
+
+    if (source !== 'commoncrawl') {
+      try {
+        const pages: Page[] = [];
+        for (const timestamp of locate ? await locate() : dates) pages.push(await this.getWaybackPage(url, timestamp));
+        return { pages };
+      } catch (error) {
+        if (source === 'auto' && error instanceof WaybackApiError && error.code === ERROR_CODES.NOT_FOUND) {
+          throw new WaybackApiError({ ...error, message: `${error.message}. To look in Common Crawl, set source to "commoncrawl".` });
+        }
+        if (source === 'wayback' || !isNotServing(error)) throw error;
+        refusal = formatError(error).error;
+      }
+    }
+
+    try {
+      const pages: Page[] = [];
+      for (const date of dates) {
+        pages.push({ ...await this.commonCrawl.findPage(url, normalizeTimestamp(date)), source: 'commoncrawl' });
+      }
+      return { pages, refusal };
+    } catch (error) {
+      if (!refusal) throw error;
+      const { code, message, details } = formatError(error).error;
+      throw new WaybackApiError({
+        ...refusal,
+        message: `${refusal.message.replace(/\.?$/, '.')} ${message}`,
+        details: { ...(refusal as WaybackError).details, commonCrawl: { code, ...details } }
+      });
+    }
+  }
+
+  /** What a result has to say about a page from Common Crawl; nothing for a Wayback one */
+  origin(url: string, page: Page, date?: string): CrawlOrigin {
+    if (page.source === 'wayback') return {};
+    return {
+      crawl: page.crawl,
+      ...(date && {
+        daysFromRequested: daysBetween(normalizeTimestamp(date), page.timestamp),
+        waybackBrowserUrl: this.client.getSnapshotUrl(normalizeTimestamp(date), url)
+      }),
+      ...(page.truncated && { truncated: true })
+    };
+  }
+
+  /** Say in words where pages came from, and why. Undefined for Wayback pages. */
+  originNote({ pages, refusal }: PagesRead, dates: string[]): string | undefined {
+    if (pages[0].source === 'wayback') return undefined;
+    const what = pages.length > 1 ? 'both versions are Common Crawl\'s copies' : 'this is Common Crawl\'s copy';
+    const refused = refusal && (refusal.code === ERROR_CODES.BLOCKED || refusal.code === ERROR_CODES.RATE_LIMITED);
+    const days = dates.map((date, i) => daysBetween(normalizeTimestamp(date), pages[i].timestamp));
+    const distance = days.length > 0
+      ? `, ${days.join(' and ')} ${days.length === 1 && days[0] === 1 ? 'day' : 'days'} from the ${days.length > 1 ? 'dates' : 'date'} requested`
+      : '';
+    return (refusal ? `The Internet Archive ${refused ? 'refused this page' : 'did not answer'}, so ${what}` : what[0].toUpperCase() + what.slice(1)) +
+      `${distance}.` +
+      (pages.some(p => p.truncated) ? ' A page was too large for Common Crawl and is cut off.' : '');
+  }
+
+  /**
+   * Fetch a page from the Wayback Machine. Captures never change, so every tool shares one cached copy.
+   */
+  private async getWaybackPage(url: string, requested: string): Promise<Page> {
     const timestamp = normalizeTimestamp(requested);
     const cache = this.client.getCache();
     const cacheKey = cache.generateKey('page', { url, timestamp });
     const cached = cache.get<Page>(cacheKey);
-    if (cached) return cached;
+    if (cached) return { ...cached, source: 'wayback' };  // copies cached before there were two archives do not say
 
     let reply: { text: string; finalUrl: string };
     try {
@@ -47,7 +129,7 @@ export class SnapshotsApi {
 
     // Wayback redirects to the closest capture: /web/{timestamp}id_/{url} or /web/{timestamp}/{url}
     const served = reply.finalUrl.match(/\/web\/(\d{14})(?:id_)?\//);
-    const page: Page = { html: reply.text, timestamp: served ? served[1] : timestamp };
+    const page: Page = { html: reply.text, timestamp: served ? served[1] : timestamp, source: 'wayback' };
     cache.set(cacheKey, page, CACHE_TTL.PAGE);
     return page;
   }
@@ -56,13 +138,18 @@ export class SnapshotsApi {
    * Fetch the content of a specific snapshot
    */
   async getSnapshotContent(params: SnapshotContentQuery): Promise<SnapshotContentResponse> {
-    const { html, timestamp } = await this.getPage(params.url, params.timestamp);
+    const dates = [params.timestamp];
+    const read = await this.read(params.url, params.source, dates);
+    const [page] = read.pages;
+    const { html, timestamp } = page;
 
     const response: SnapshotContentResponse = {
       url: params.url,
       timestamp,
       formattedDate: formatTimestamp(timestamp),
-      waybackUrl: this.client.getSnapshotUrl(timestamp, params.url),
+      source: page.source,
+      ...(page.source === 'wayback' && { waybackUrl: this.client.getSnapshotUrl(timestamp, params.url) }),
+      ...this.origin(params.url, page, params.timestamp),
       statusCode: 200,
       contentLength: html.length
     };
@@ -74,9 +161,11 @@ export class SnapshotsApi {
     }
 
     // Add note if timestamp differs from requested
+    const note = this.originNote(read, dates);
+    if (note) response.note = note;
     if (timestamp !== normalizeTimestamp(params.timestamp)) {
       response.requestedTimestamp = params.timestamp;
-      response.note = `Closest snapshot found. Requested: ${params.timestamp}, Actual: ${timestamp}`;
+      response.note ??= `Closest snapshot found. Requested: ${params.timestamp}, Actual: ${timestamp}`;
     }
 
     if (params.includeRawHtml) {
@@ -84,14 +173,6 @@ export class SnapshotsApi {
     }
 
     return response;
-  }
-
-  /**
-   * Get parsed content for a snapshot, with the timestamp of the capture served
-   */
-  async getParsedContent(url: string, requested: string): Promise<ParsedContent & { timestamp: string }> {
-    const { html, timestamp } = await this.getPage(url, requested);
-    return { ...parseHtml(html, url), timestamp };
   }
 
   /**

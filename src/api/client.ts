@@ -24,6 +24,16 @@ const REPLY_SCAN_CHARS = 30000;
 // See: https://archive.org/developers/bots.html
 const USER_AGENT = `wayback-mcp-server/${VERSION} (MCP Server for Claude; SEO research; https://github.com/seo-bandwagon/wayback-mcp-server)`;
 
+// Common Crawl: page data, and the list of crawls. Pages are never looked up on its index server.
+const CRAWL_DATA = 'https://data.commoncrawl.org/';
+const CRAWL_LIST = 'https://index.commoncrawl.org/collinfo.json';
+const CRAWL_TIMEOUT_MS = 30 * 1000;
+const CRAWL_LIST_TIMEOUT_MS = 10 * 1000;
+const CRAWL_RETRY_MS = 5 * 1000;
+// Overloaded (HTTP 503 or 429), and refused: its FAQ says a blocked address has to wait 24 hours
+const CRAWL_BUSY_PAUSE_MS = 10 * 60 * 1000;
+const CRAWL_REFUSED_PAUSE_MS = 24 * 60 * 60 * 1000;
+
 interface Reply {
   outcome: Outcome;
   status?: number;
@@ -112,6 +122,110 @@ export class WaybackClient {
       console.error(`Request failed (${status ?? outcome}). Retrying in ${waitTime}ms...`);
       await this.sleep(waitTime);
     }
+  }
+
+  /**
+   * Read part of a Common Crawl file (both ends included), with the file's full size.
+   * One request a second over all sessions; a refusal pauses them all.
+   */
+  async getCrawlRange(path: string, start: number, end: number): Promise<{ bytes: Buffer; size: number }> {
+    const url = CRAWL_DATA + path;
+    for (let attempt = 1; ; attempt++) {
+      const reply = await this.sendToCrawl(url, attempt, CRAWL_TIMEOUT_MS, { start, end });
+      if (reply.outcome === 'ok') return reply;
+
+      if (reply.outcome === 'blocked') {
+        const until = await this.rateLimiter.pauseAfterBlock('commoncrawl', CRAWL_REFUSED_PAUSE_MS);
+        throw this.crawlPausedError(until, ERROR_CODES.BLOCKED);
+      }
+      if (reply.outcome === 'unavailable' || reply.outcome === 'rate_limited') {
+        if (attempt === 1) {
+          await this.sleep(CRAWL_RETRY_MS);
+          continue;
+        }
+        throw this.crawlPausedError(await this.rateLimiter.pauseAfterBlock('commoncrawl', CRAWL_BUSY_PAUSE_MS));
+      }
+      throw new WaybackApiError({
+        code: reply.outcome === 'timeout' ? ERROR_CODES.TIMEOUT : ERROR_CODES.API_ERROR,
+        message: `Common Crawl did not send the data (${reply.status ? `HTTP ${reply.status}` : reply.outcome.replace('_', ' ')})`
+      });
+    }
+  }
+
+  /** Common Crawl's own list of its crawls, or null when it does not answer */
+  async getCrawlList(): Promise<unknown> {
+    const reply = await this.sendToCrawl(CRAWL_LIST, 1, CRAWL_LIST_TIMEOUT_MS);
+    try {
+      return reply.outcome === 'ok' ? JSON.parse(reply.bytes.toString('utf8')) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async sendToCrawl(url: string, attempt: number, timeoutMs: number, range?: { start: number; end: number }):
+    Promise<{ outcome: Outcome; status?: number; bytes: Buffer; size: number }> {
+    this.throwIfCrawlPaused();
+    const waitedMs = await this.rateLimiter.acquire('commoncrawl');
+    this.throwIfCrawlPaused();
+    const started = Date.now();
+    let outcome: Outcome;
+    let status: number | undefined;
+    let bytes: Buffer = Buffer.alloc(0);
+    let size = 0;
+    let problem: string | undefined;
+
+    try {
+      const response = await fetch(url, {
+        headers: { 'User-Agent': USER_AGENT, ...(range && { Range: `bytes=${range.start}-${range.end}` }) },
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      status = response.status;
+      size = Number(response.headers.get('content-range')?.split('/')[1]);
+      // Anything but a 206 with a size may be the whole file, which can be over 100 MB
+      const usable = range ? status === 206 && size > 0 : status === 200;
+      if (usable) {
+        bytes = Buffer.from(await response.arrayBuffer());
+        outcome = 'ok';
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+        outcome = status === 403 ? 'blocked'
+          : status === 429 ? 'rate_limited'
+          : status === 503 ? 'unavailable'
+          : status === 404 ? 'not_found'
+          : 'http_error';
+      }
+    } catch (error) {
+      problem = String((error as Error).cause ?? error);
+      const refused = ((error as Error).cause as NodeJS.ErrnoException | undefined)?.code === 'ECONNREFUSED';
+      outcome = (error as Error).name === 'TimeoutError' ? 'timeout' : refused ? 'blocked' : 'network_error';
+    }
+
+    this.log.request({
+      endpoint: 'commoncrawl',
+      url,
+      attempt,
+      outcome,
+      status,
+      ms: Date.now() - started,
+      waitedMs,
+      started,
+      bytes: outcome === 'ok' ? bytes.length : undefined,
+      reply: problem?.slice(0, REPLY_CHARS)
+    });
+    return { outcome, status, bytes, size };
+  }
+
+  private throwIfCrawlPaused(): void {
+    const until = this.rateLimiter.pausedUntil('commoncrawl');
+    if (until) throw this.crawlPausedError(until);
+  }
+
+  private crawlPausedError(until: number, code: string = ERROR_CODES.RATE_LIMITED): WaybackApiError {
+    return new WaybackApiError({
+      code,
+      message: 'Common Crawl refused requests or was overloaded, so requests to it are paused for all sessions; ' +
+        `the next try is allowed after ${new Date(until).toISOString()}`
+    });
   }
 
   /**

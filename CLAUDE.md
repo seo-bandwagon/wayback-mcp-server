@@ -55,7 +55,9 @@ src/
 │   ├── client.ts         # HTTP client with retry/rate limiting
 │   ├── availability.ts   # Availability API wrapper
 │   ├── cdx.ts            # CDX Server API (snapshots listing)
-│   ├── snapshots.ts      # Snapshot content fetching
+│   ├── snapshots.ts      # Page reading: Wayback first, then Common Crawl
+│   ├── commoncrawl.ts    # Finds and reads a page in Common Crawl
+│   ├── crawl-list.ts     # Crawl list for when Common Crawl's cannot be fetched
 │   ├── diff.ts           # Snapshot comparison service
 │   ├── research.ts       # Link extraction and domain research
 │   └── usage.ts          # Report built from the request log
@@ -65,6 +67,8 @@ src/
     ├── rate-limiter.ts   # Rate limits and block pauses, shared by all sessions
     ├── request-log.ts    # Log of every request and tool call
     ├── html-parser.ts    # Cheerio-based HTML parsing
+    ├── surt.ts           # Index key of a URL, as Common Crawl writes it
+    ├── warc.ts           # Unpacks one stored page
     ├── date.ts           # Timestamp utilities
     └── errors.ts         # Error handling
 ```
@@ -78,7 +82,18 @@ src/
 5. If cache miss, `client.get()` takes a rate limit slot, sends the request, logs it and retries if that can help
 6. Response parsed, cached, and returned as JSON (`isError` is set on failures)
 
-Every request to the Archive must go through `client.get()` or `client.getCdx()`; that is what keeps limits, block pauses and the log complete.
+Every request to the Archive must go through `client.get()` or `client.getCdx()`, and every request to Common Crawl through `client.getCrawlRange()` or `client.getCrawlList()`; that is what keeps limits, block pauses and the log complete.
+
+### Common Crawl Fallback
+
+`SnapshotsApi.read()` is the one place that chooses an archive. With `source: auto` it uses Common Crawl only when the Archive blocks, rate limits, times out or is down; not when it lacks the page or excludes it (HTTP 403). Rules to keep:
+
+- All pages of one call come from the same archive. Two crawlers can be shown different pages, which would look like a change.
+- Results give the date of the copy served, its `source`, and `daysFromRequested`.
+- `NOT_FOUND` means every crawl that was checked answered. A crawl that did not answer gives another code and is listed in `crawlsFailed`.
+- When both archives fail, the error is the Archive's, with Common Crawl's in `details.commonCrawl`.
+- Pages are found by a binary search of a crawl's `cluster.idx`. Its lookup server (`index.commoncrawl.org`) is used only for the list of crawls: it is overloaded and blocks heavy users.
+- `wayback_research_domain` does not use the fallback.
 
 ## MCP Tools
 
@@ -131,6 +146,7 @@ Fetch snapshot content with SEO metadata extraction.
 | `extractMetadata` | No | Extract SEO metadata (default: true) |
 | `includeRawHtml` | No | Include raw HTML (default: false) |
 | `maxContentLength` | No | Max content chars (default: 50000) |
+| `source` | No | auto, wayback, commoncrawl (default: auto) |
 
 **Extracted Metadata:**
 - Title, meta description, keywords
@@ -152,6 +168,7 @@ Compare two snapshots to identify changes.
 | `timestamp2` | Yes | Second snapshot timestamp |
 | `compareElements` | No | title, description, headings, content, links, structure, all |
 | `showDiff` | No | Show text diff (default: true) |
+| `source` | No | auto, wayback, commoncrawl (default: auto) |
 
 ### 5. `wayback_bulk_check`
 
@@ -183,6 +200,7 @@ SEO-focused analysis of changes between two dates.
 | `url` | Yes | URL to analyze |
 | `beforeDate` | Yes | Start date (YYYY-MM-DD) |
 | `afterDate` | Yes | End date (YYYY-MM-DD) |
+| `source` | No | auto, wayback, commoncrawl (default: auto) |
 
 **SEO Impact Scoring:**
 - Title removal: -30 points
@@ -249,10 +267,11 @@ Conservative limits respecting archive.org policies:
 | Availability | 15 req | 1 minute |
 | CDX | 10 req | 1 minute |
 | Content | 5 req | 1 minute |
+| Common Crawl | 1 req | 1 second |
 
 The limits hold for all sessions on one computer together: every open Claude session runs its own copy of this server, and they share `limits.json`. The limiter waits when a limit is reached.
 
-After a `BLOCKED` reply that endpoint is paused for all sessions for one hour, then one new try is allowed.
+After a `BLOCKED` reply that endpoint is paused for all sessions for one hour, then one new try is allowed. Common Crawl gets one retry after 5 seconds on HTTP 503 or 429, then a 10-minute pause; HTTP 403 or a refused connection pauses it for 24 hours.
 
 ### Request Log
 
@@ -268,6 +287,8 @@ TTL-based caching with automatic cleanup:
 | Snapshot list | 24 hours | Historical list stable |
 | Snapshot content | 7 days | Archived content immutable |
 | Timelines, site URLs | 12 hours | Balance freshness/performance |
+| Common Crawl's crawl list | 7 days | About one new crawl a month |
+| Common Crawl index answers, including "not held" | 90 days | A finished crawl never changes |
 
 ### Retry Logic
 
@@ -383,6 +404,13 @@ The server uses these Internet Archive endpoints:
 | CDX Server | `https://web.archive.org/cdx/search/cdx` | List snapshots |
 | Snapshot | `https://web.archive.org/web/{timestamp}/{url}` | Fetch content |
 | Raw Snapshot | `https://web.archive.org/web/{timestamp}id_/{url}` | Fetch without banner |
+
+And these of Common Crawl:
+
+| Data | Endpoint | Purpose |
+|------|----------|---------|
+| Index and pages | `https://data.commoncrawl.org/` | Find and read a page, by byte range |
+| Crawl list | `https://index.commoncrawl.org/collinfo.json` | Dates of the crawls, once a week |
 
 ## Dependencies
 

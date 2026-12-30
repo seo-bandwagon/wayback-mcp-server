@@ -1,0 +1,52 @@
+// Session ids the index drops from addresses
+const PATH_SESSION = [
+  /^(.*?)(?:\((?:[a-z]\([0-9a-z]{24}\))+\)\/)([^?]+\.aspx.*)$/i,
+  /^(.*?)(?:\([0-9a-z]{24}\)\/)([^?]+\.aspx.*)$/i,
+  /^(.*?);jsessionid=[0-9a-z]{32}(.*)$/i
+];
+const QUERY_SESSION = [
+  /^(.*)jsessionid=[0-9a-z]{32}(?:&(.*))?$/i,
+  /^(.*)phpsessid=[0-9a-z]{32}(?:&(.*))?$/i,
+  /^(.*)sid=[0-9a-z]{32}(?:&(.*))?$/i,
+  /^(.*)aspsessionid[a-z]{8}=[a-z]{24}(?:&(.*))?$/i,
+  /^(.*)cfid=[^&]+&cftoken=[^&]+(?:&(.*))?$/i
+];
+
+const dropSession = (text: string, patterns: RegExp[]) =>
+  patterns.reduce((value, pattern) => value.replace(pattern, (_, before, after) => before + (after ?? '')), text);
+
+/** Undo percent-encoding completely, then encode again only what has to be, byte by byte */
+function escapeOnce(text: string): string {
+  let bytes = Buffer.from(text, 'utf8').toString('latin1');
+  for (let before = ''; before !== bytes;) {
+    before = bytes;
+    bytes = bytes.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  }
+  return bytes.replace(/[\x00-\x20\x7f-\xff#%]/g, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+}
+
+/**
+ * The key a page has in Common Crawl's index: https://www.example.com/A?b=1 is com,example)/a?b=1.
+ * Null when the address cannot be looked up.
+ */
+export function surtKey(input: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`);
+  } catch {
+    return null;
+  }
+
+  const host = url.hostname.replace(/\.$/, '').replace(/^www\d*\./, '');
+  if (!host.includes('.') || /^[\d.]+$/.test(host)) return null;
+
+  let path = escapeOnce(url.pathname).replace(/\/{2,}/g, '/').toLowerCase();
+  path = dropSession(path, PATH_SESSION);
+  if (path.length > 1) path = path.replace(/\/$/, '');
+
+  let query = escapeOnce(url.search.slice(1)).toLowerCase();
+  query = dropSession(query, QUERY_SESSION);
+  if (query) query = '?' + query.split('&').sort().join('&');
+
+  return `${host.split('.').reverse().join(',')}${url.port ? `:${url.port}` : ''})${path}${query}`;
+}

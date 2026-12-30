@@ -2,16 +2,20 @@ import type { WaybackClient } from './client.js';
 import { CdxApi } from './cdx.js';
 import { SnapshotsApi } from './snapshots.js';
 import { WaybackApiError, ERROR_CODES, SiteUrlsQuerySchema, SnapshotContentQuerySchema } from '../types/index.js';
+import type { CrawlOrigin, Page, PageSource } from '../types/index.js';
 
 export interface ExtractLinksParams {
   url: string;
   timestamp?: string;
   includeInternal?: boolean;
+  source?: PageSource;
 }
 
-export interface ExtractLinksResult {
+export interface ExtractLinksResult extends CrawlOrigin {
   url: string;
   timestamp: string;
+  source: Page['source'];
+  note?: string;
   totalLinks: number;
   externalDomains: string[];
   internalLinks?: string[];
@@ -90,31 +94,23 @@ export class ResearchApi {
    * Extract links from an archived page
    */
   async extractLinks(params: ExtractLinksParams): Promise<ExtractLinksResult> {
-    let timestamp = params.timestamp;
-    
-    if (!timestamp) {
-      const latest = await this.cdxApi.findCapture(params.url);
+    const { timestamp } = params;
+    const now = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+    const read = await this.snapshotsApi.read(params.url, params.source ?? 'auto', [timestamp ?? now],
+      timestamp ? undefined : async () => {
+        const latest = await this.cdxApi.findCapture(params.url);
+        if (!latest) {
+          throw new WaybackApiError({
+            code: ERROR_CODES.NOT_FOUND,
+            message: `No archived snapshots found for ${params.url}`
+          });
+        }
+        return [latest.timestamp];
+      });
+    const [page] = read.pages;
+    const { html } = page;
+    const note = this.snapshotsApi.originNote(read, timestamp ? [timestamp] : []);
 
-      if (!latest) {
-        throw new WaybackApiError({
-          code: ERROR_CODES.NOT_FOUND,
-          message: `No archived snapshots found for ${params.url}`
-        });
-      }
-      
-      timestamp = latest.timestamp;
-    }
-
-    const contentParams = SnapshotContentQuerySchema.parse({
-      url: params.url,
-      timestamp,
-      extractMetadata: false,
-      includeRawHtml: true
-    });
-    
-    const content = await this.snapshotsApi.getSnapshotContent(contentParams);
-    const html = content.rawHtml || '';
-    
     const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>/gi;
     const links = new Set<string>();
     const externalDomains = new Set<string>();
@@ -147,7 +143,10 @@ export class ResearchApi {
 
     return {
       url: params.url,
-      timestamp: content.timestamp,
+      timestamp: page.timestamp,
+      source: page.source,
+      ...this.snapshotsApi.origin(params.url, page, timestamp),
+      ...(note && { note }),
       totalLinks: links.size,
       externalDomains: Array.from(externalDomains).sort(),
       internalLinks: params.includeInternal ? internalLinks : undefined
@@ -238,7 +237,8 @@ export class ResearchApi {
           url,
           timestamp,
           extractMetadata: true,
-          includeRawHtml: true
+          includeRawHtml: true,
+          source: 'wayback'  // many old pages: too slow, and rarely held, at Common Crawl
         });
         
         const content = await this.snapshotsApi.getSnapshotContent(contentParams);

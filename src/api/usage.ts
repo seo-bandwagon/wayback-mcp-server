@@ -35,13 +35,14 @@ export function usageReport(client: WaybackClient, days: number) {
   // One day more, to count what came before a refusal at the start of the period
   const entries = client.log.read(since - DAY);
   const all = entries.filter((e): e is RequestEntry => e.type === 'request');
-  const requests = all.filter(r => time(r) >= since);
+  const recent = all.filter(r => time(r) >= since);
+  const requests = recent.filter(r => r.endpoint !== 'commoncrawl');
   const calls = entries.filter((e): e is ToolEntry =>
     e.type === 'tool' && time(e) >= since && e.tool !== 'wayback_usage_report');
 
   const endpoints: Record<string, unknown> = {};
-  for (const endpoint of ['availability', 'cdx', 'content'] as Endpoint[]) {
-    const own = requests.filter(r => r.endpoint === endpoint);
+  for (const endpoint of ['availability', 'cdx', 'content', 'commoncrawl'] as Endpoint[]) {
+    const own = recent.filter(r => r.endpoint === endpoint);
     const pausedUntil = client.getRateLimiter().pausedUntil(endpoint);
     if (own.length === 0 && !pausedUntil) continue;
     endpoints[endpoint] = {
@@ -98,6 +99,6 @@ export function usageReport(client: WaybackClient, days: number) {
     refusals: refusals.slice(-10),
     tools,
     logFolder: client.log.dir,
-    note: 'Counts only requests sent by this server. Browsers, curl and other scripts on the same network also reach the Archive and are not included. Times are UTC.'
+    note: 'The totals under requests are for the Internet Archive; Common Crawl has its own line under endpoints, and the counts per tool include both. Counts only requests sent by this server. Browsers, curl and other scripts on the same network also reach the archives and are not included. Times are UTC.'
   };
 }

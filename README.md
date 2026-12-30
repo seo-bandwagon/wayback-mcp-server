@@ -14,6 +14,7 @@ MCP server for the Internet Archive's Wayback Machine. Enables AI assistants lik
 - **Changes Timeline** - Visualize content evolution over time
 - **SEO Impact Analysis** - Score changes for SEO impact
 - **Site-Wide URL Discovery** - Get all archived URLs for a domain
+- **Second Archive** - Reads Common Crawl's copy of a page when the Internet Archive does not serve pages, and says so
 
 ## Installation
 
@@ -81,7 +82,18 @@ npm start
 | `wayback_get_site_urls` | Get all archived URLs for a domain |
 | `wayback_extract_links` | List outbound links on an archived page |
 | `wayback_research_domain` | Read a domain's oldest pages and collect links and findings |
-| `wayback_usage_report` | Show what was sent to the Archive and what it refused |
+| `wayback_usage_report` | Show what was sent to each archive and what was refused |
+
+## Common Crawl as a Second Source
+
+The Internet Archive sometimes refuses page reads from automated tools, or is down. The tools that read pages (`wayback_get_snapshot_content`, `wayback_compare_snapshots`, `wayback_analyze_changes` and `wayback_extract_links`) then read the page from [Common Crawl](https://commoncrawl.org), a separate public archive. Every result names its `source`, the date of the copy and how far that is from the date you asked for.
+
+- Set `source` to `wayback` or `commoncrawl` to use one archive only. The default is `auto`.
+- Both versions in a comparison always come from the same archive.
+- Common Crawl is a sample of the web since 2013. Many pages and dates are missing, inner pages of small sites most of all.
+- A first read takes about 15 seconds, because the page is looked up in the index files one request at a time.
+- A page the Archive does not hold, or was asked to leave out, is not looked up in Common Crawl unless you ask for it.
+- Use of its data is subject to [Common Crawl's terms](https://commoncrawl.org/terms-of-use).
 
 ## Example Usage
 
@@ -153,12 +165,13 @@ The server implements conservative rate limiting to respect archive.org:
 - Availability checks: 15/minute
 - CDX queries: 10/minute
 - Content fetches: 5/minute
+- Common Crawl: 1/second
 
-These hold for all sessions on one computer together. If the Archive blocks the server as suspected bot traffic, that kind of request is paused for an hour instead of being retried.
+These hold for all sessions on one computer together. If the Archive blocks the server as suspected bot traffic, that kind of request is paused for an hour instead of being retried. Common Crawl is paused for 10 minutes when it is overloaded, and for 24 hours when it refuses.
 
 ## Request Log
 
-Every request, and the Archive's answer, is written to `requests-YYYY-MM.jsonl` in the same folder as the cache. The log includes the URLs you look up and never leaves your computer. Ask for `wayback_usage_report` to see how much was sent, what was refused and why, and how busy the server was just before.
+Every request, and the archive's answer, is written to `requests-YYYY-MM.jsonl` in the same folder as the cache. The log includes the URLs you look up and never leaves your computer. Ask for `wayback_usage_report` to see how much was sent, what was refused and why, and how busy the server was just before.
 
 ## Requirements
 
@@ -168,7 +181,8 @@ Every request, and the Archive's answer, is written to `requests-YYYY-MM.jsonl` 
 
 - [OpenClaw](https://github.com/openclaw/openclaw) - AI assistant framework with native Wayback skill
 - [Model Context Protocol](https://modelcontextprotocol.io) - The protocol this server implements
-- [Internet Archive](https://archive.org) - Data source for all historical snapshots
+- [Internet Archive](https://archive.org) - Data source for historical snapshots
+- [Common Crawl](https://commoncrawl.org) - Second source for page content
 
 ## License
 

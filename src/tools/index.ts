@@ -15,7 +15,8 @@ import {
   BulkCheckQuerySchema,
   ChangesTimelineQuerySchema,
   AnalyzeChangesQuerySchema,
-  SiteUrlsQuerySchema
+  SiteUrlsQuerySchema,
+  PageSourceSchema
 } from '../types/index.js';
 import type { BulkCheckQuery, BulkCheckResponse, BulkCheckResult } from '../types/index.js';
 import { z } from 'zod';
@@ -24,7 +25,8 @@ import { z } from 'zod';
 const ExtractLinksSchema = z.object({
   url: z.string(),
   timestamp: z.string().optional(),
-  includeInternal: z.boolean().optional().default(false)
+  includeInternal: z.boolean().optional().default(false),
+  source: PageSourceSchema.optional().default('auto')
 });
 
 // Schema for research domain
@@ -59,6 +61,12 @@ export interface ToolResult {
 export interface ToolHandler {
   (args: Record<string, unknown>): Promise<ToolResult>;
 }
+
+const SOURCE_PROPERTY = {
+  type: 'string',
+  enum: ['auto', 'wayback', 'commoncrawl'],
+  description: 'Archive to read from. auto (default): the Wayback Machine, or Common Crawl\'s copy when the Internet Archive refuses or does not answer. The result\'s source and note say which one served it and how far it is from the date asked for.'
+};
 
 export function createTools(client: WaybackClient): { tools: Tool[]; handlers: Map<string, ToolHandler> } {
   const availabilityApi = new AvailabilityApi(client);
@@ -163,7 +171,8 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
           maxContentLength: {
             type: 'number',
             description: 'Maximum content length to return in characters (default: 50000)'
-          }
+          },
+          source: SOURCE_PROPERTY
         },
         required: ['url', 'timestamp']
       }
@@ -199,7 +208,8 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
           showDiff: {
             type: 'boolean',
             description: 'Show detailed text diff for changed content (default: true)'
-          }
+          },
+          source: SOURCE_PROPERTY
         },
         required: ['url', 'timestamp1', 'timestamp2']
       }
@@ -281,7 +291,8 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
           afterDate: {
             type: 'string',
             description: 'Date after the suspected change (YYYY-MM-DD)'
-          }
+          },
+          source: SOURCE_PROPERTY
         },
         required: ['url', 'beforeDate', 'afterDate']
       }
@@ -364,7 +375,8 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
           includeInternal: {
             type: 'boolean',
             description: 'Include internal links (same domain) - default: false'
-          }
+          },
+          source: SOURCE_PROPERTY
         },
         required: ['url']
       }
@@ -405,7 +417,7 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
     // 11. Usage Report
     {
       name: 'wayback_usage_report',
-      description: 'Report what this server has sent to the Internet Archive and how it answered: requests per day and tool, refusals with the reason given, how busy we were before each refusal, and whether a block is in force. Reads a local log and sends nothing. Use it when a tool reports BLOCKED or RATE_LIMITED.',
+      description: 'Report what this server has sent to the Internet Archive and Common Crawl and how they answered: requests per day and tool, refusals with the reason given, how busy we were before each refusal, and whether a block is in force. Reads a local log and sends nothing. Use it when a tool reports BLOCKED or RATE_LIMITED.',
       inputSchema: {
         type: 'object',
         properties: {

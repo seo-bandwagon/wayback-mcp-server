@@ -9,7 +9,7 @@ export type Outcome =
   | 'ok' | 'blocked' | 'rate_limited' | 'unavailable' | 'not_found'
   | 'archived_error' | 'http_error' | 'timeout' | 'network_error';
 
-/** One HTTP request sent to the Internet Archive */
+/** One HTTP request sent to the Internet Archive or Common Crawl */
 export interface RequestEntry {
   type: 'request';
   t: string;  // when it was sent
@@ -58,8 +58,7 @@ function withoutLogin(url: string): string {
 }
 
 /**
- * Append-only record of what this server sends to the Internet Archive and what
- * comes back: one JSON object per line, one file per month. It stays on this computer.
+ * Append-only record of what this server sends to the archives and what comes back: one JSON object per line, one file per month. It stays on this computer.
  */
 export class RequestLog {
   private readonly session = randomUUID().slice(0, 8);

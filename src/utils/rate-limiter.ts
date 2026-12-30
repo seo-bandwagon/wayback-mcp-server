@@ -1,15 +1,17 @@
 import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
-export type Endpoint = 'availability' | 'cdx' | 'content';
+export type Endpoint = 'availability' | 'cdx' | 'content' | 'commoncrawl';
 
-// Requests per minute, for all sessions on this computer together
-const REQUESTS_PER_MINUTE: Record<Endpoint, number> = {
-  availability: 15,
-  cdx: 10,     // index queries are heavier
-  content: 5   // full page fetches
+const MINUTE = 60 * 1000;
+
+// Requests per window, for all sessions on this computer together
+const LIMITS: Record<Endpoint, { requests: number; windowMs: number }> = {
+  availability: { requests: 15, windowMs: MINUTE },
+  cdx: { requests: 10, windowMs: MINUTE },     // index queries are heavier
+  content: { requests: 5, windowMs: MINUTE },  // full page fetches
+  commoncrawl: { requests: 1, windowMs: 1000 } // many small reads, one a second as Common Crawl asks
 };
-const WINDOW_MS = 60 * 1000;
 
 // After a block, how long before any session may try that endpoint again
 const BLOCK_PAUSE_MS = 60 * 60 * 1000;
@@ -42,29 +44,30 @@ export class RateLimiter {
 
   /** Wait for a free slot and take it. Returns how long that took. */
   async acquire(endpoint: Endpoint): Promise<number> {
+    const { requests, windowMs } = LIMITS[endpoint];
     let waited = 0;
 
     for (;;) {
       const waitTime = await this.withState(state => {
         const now = Date.now();
-        const recent = (state.requests[endpoint] || []).filter(ts => ts > now - WINDOW_MS);
-        if (recent.length < REQUESTS_PER_MINUTE[endpoint]) {
+        const recent = (state.requests[endpoint] || []).filter(ts => ts > now - windowMs);
+        if (recent.length < requests) {
           state.requests[endpoint] = [...recent, now];
           return 0;
         }
-        return Math.max(1, recent[0] + WINDOW_MS - now);
+        return Math.max(1, recent[0] + windowMs - now);
       });
 
       if (waitTime === 0) return waited;
-      console.error(`Rate limit reached for ${endpoint}. Waiting ${Math.ceil(waitTime / 1000)}s...`);
+      if (windowMs >= MINUTE) console.error(`Rate limit reached for ${endpoint}. Waiting ${Math.ceil(waitTime / 1000)}s...`);
       await this.sleep(waitTime);
       waited += waitTime;
     }
   }
 
   /** Stop every session from using an endpoint for a while. Returns when it reopens. */
-  async pauseAfterBlock(endpoint: Endpoint): Promise<number> {
-    const until = Date.now() + BLOCK_PAUSE_MS;
+  async pauseAfterBlock(endpoint: Endpoint, ms = BLOCK_PAUSE_MS): Promise<number> {
+    const until = Date.now() + ms;
     await this.withState(state => { state.pausedUntil[endpoint] = until; });
     return until;
   }

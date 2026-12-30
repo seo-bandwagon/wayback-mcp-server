@@ -74,10 +74,12 @@ export class Cache {
   }
 }
 
-// Cache TTL constants (in seconds) for Wayback Machine
+// Cache TTL constants (in seconds)
 export const CACHE_TTL = {
   AVAILABILITY: 3600,   // 1 hour - availability status can change
   SNAPSHOTS: 86400,     // 24 hours - historical snapshot list is stable
   PAGE: 604800,         // 7 days - archived content is immutable
-  CDX_QUERIES: 43200    // 12 hours - snapshot lists rarely change
+  CDX_QUERIES: 43200,   // 12 hours - snapshot lists rarely change
+  CRAWL_LIST: 604800,   // 7 days - Common Crawl adds about one crawl a month
+  CRAWL_INDEX: 7776000  // 90 days - a finished crawl never changes
 };

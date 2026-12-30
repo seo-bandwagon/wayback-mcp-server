@@ -77,12 +77,25 @@ export interface SnapshotsResponse {
 // Snapshot Content Types
 // ============================================
 
+/** Which archive to read a page from: auto uses Common Crawl only when the Internet Archive does not serve pages */
+export const PageSourceSchema = z.enum(['auto', 'wayback', 'commoncrawl']);
+export type PageSource = z.infer<typeof PageSourceSchema>;
+
+/** What a result says about a page that came from Common Crawl */
+export interface CrawlOrigin {
+  crawl?: string;
+  daysFromRequested?: number;
+  truncated?: boolean;
+  waybackBrowserUrl?: string;  // where the date asked for can be opened by hand
+}
+
 export const SnapshotContentQuerySchema = z.object({
   url: z.string(),
   timestamp: z.string(),
   extractMetadata: z.boolean().optional().default(true),
   includeRawHtml: z.boolean().optional().default(false),
-  maxContentLength: z.number().optional().default(50000)
+  maxContentLength: z.number().optional().default(50000),
+  source: PageSourceSchema.optional().default('auto')
 });
 
 export type SnapshotContentQuery = z.infer<typeof SnapshotContentQuerySchema>;
@@ -104,11 +117,21 @@ export interface SnapshotMetadata {
   };
 }
 
-export interface SnapshotContentResponse {
+/** An archived page, and the archive that served it */
+export interface Page {
+  html: string;
+  timestamp: string;  // of the capture served, which can differ from the one asked for
+  source: 'wayback' | 'commoncrawl';
+  crawl?: string;
+  truncated?: boolean;
+}
+
+export interface SnapshotContentResponse extends CrawlOrigin {
   url: string;
   timestamp: string;
   formattedDate: string;
-  waybackUrl: string;
+  source: Page['source'];
+  waybackUrl?: string;
   statusCode: number;
   contentLength: number;
   metadata?: SnapshotMetadata;
@@ -130,7 +153,8 @@ export const CompareSnapshotsQuerySchema = z.object({
   timestamp1: z.string(),
   timestamp2: z.string(),
   compareElements: z.array(CompareElementSchema).optional().default(['all']),
-  showDiff: z.boolean().optional().default(true)
+  showDiff: z.boolean().optional().default(true),
+  source: PageSourceSchema.optional().default('auto')
 });
 
 export type CompareSnapshotsQuery = z.infer<typeof CompareSnapshotsQuerySchema>;
@@ -177,12 +201,13 @@ export interface StructureChange {
 
 export interface CompareSnapshotsResponse {
   url: string;
-  snapshot1: {
+  source: Page['source'];
+  snapshot1: CrawlOrigin & {
     timestamp: string;
     formattedDate: string;
     requestedTimestamp?: string;
   };
-  snapshot2: {
+  snapshot2: CrawlOrigin & {
     timestamp: string;
     formattedDate: string;
     requestedTimestamp?: string;
@@ -293,7 +318,8 @@ export interface ChangesTimelineResponse {
 export const AnalyzeChangesQuerySchema = z.object({
   url: z.string(),
   beforeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  afterDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+  afterDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  source: PageSourceSchema.optional().default('auto')
 });
 
 export type AnalyzeChangesQuery = z.infer<typeof AnalyzeChangesQuerySchema>;
@@ -318,13 +344,14 @@ export interface SEOImpactAnalysis {
 
 export interface AnalyzeChangesResponse {
   url: string;
-  beforeSnapshot: {
+  source: Page['source'];
+  beforeSnapshot: CrawlOrigin & {
     timestamp: string;
     formattedDate: string;
     requestedDate: string;
     daysFromRequested: number;
   };
-  afterSnapshot: {
+  afterSnapshot: CrawlOrigin & {
     timestamp: string;
     formattedDate: string;
     requestedDate: string;
@@ -349,6 +376,7 @@ export interface AnalyzeChangesResponse {
   };
   recommendations: string[];
   correlationNotes: string;
+  note?: string;
 }
 
 // ============================================
