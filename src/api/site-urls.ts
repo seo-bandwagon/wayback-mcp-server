@@ -11,6 +11,20 @@ import type { SiteUrl, SiteUrlsQuery, SiteUrlsResponse, SiteUrlsSource } from '.
 const invalid = (message: string) => new WaybackApiError({ code: ERROR_CODES.INVALID_INPUT, message });
 const join = (...notes: (string | false | undefined)[]) => notes.filter(Boolean).join(' ') || undefined;
 
+/**
+ * Types such as text/html, image/.* or text/html|application/pdf. The Wayback Machine takes any regular
+ * expression; run here, one could hang on a type that a crawled site made up.
+ */
+function mimeMatcher(filter: string): (mime: string) => boolean {
+  const types = filter.split('|').map(type => type.split('.*'));
+  if (types.some(parts => parts.length > 2 || parts.some(part => !/^[\w.+/-]*$/.test(part)))) {
+    throw invalid(`Common Crawl's list can be filtered by types such as text/html, image/.* or text/html|application/pdf, not by ${filter}`);
+  }
+  return mime => types.some(([start, end]) => end === undefined
+    ? mime === start
+    : mime.length >= start.length + end.length && mime.startsWith(start) && mime.endsWith(end));
+}
+
 /** The URLs of a site: from the Wayback Machine, from Common Crawl, or from both */
 export class SiteUrlsApi {
   private readonly cdxApi: CdxApi;
@@ -126,14 +140,9 @@ export class SiteUrlsApi {
 
   /** The filters the Wayback Machine's index applies itself */
   private filter({ statusFilter, mimeTypeFilter }: SiteUrlsQuery, from = '', to?: string): (row: SiteRow) => boolean {
-    let mime: RegExp | undefined;
-    try {
-      mime = mimeTypeFilter ? new RegExp(`^(?:${mimeTypeFilter})$`) : undefined;
-    } catch {
-      throw invalid(`mimeTypeFilter is not a valid pattern: ${mimeTypeFilter}`);
-    }
+    const isType = mimeTypeFilter ? mimeMatcher(mimeTypeFilter) : () => true;
     const status = statusFilter === 'all' ? '' : statusFilter.replace('xx', '');
-    return row => row.status.startsWith(status) && (!mime || mime.test(row.mime)) &&
+    return row => row.status.startsWith(status) && isType(row.mime) &&
       row.timestamp >= from && (!to || row.timestamp.slice(0, to.length) <= to);
   }
 }

@@ -64,6 +64,20 @@ test('the filters work on Common Crawl too', async () => {
   assert.equal(error.code, 'INVALID_INPUT');
 });
 
+test('a MIME filter is matched without running it as a pattern', async () => {
+  const s = await server();
+  const slow = 'a'.repeat(40) + '!';
+  stub(nothing, fakeCrawl({ 'CC-MAIN-2018-05': [at('a', '20180130000000', { mime: slow }), at('b', '20180130000000', { mime: 'image/svg+xml' }), at('c', '20180130000000', { mime: 'text/html' })] }).respond);
+  const list = (mimeTypeFilter) => s.run(TOOL, { url: 'example.com', source: 'commoncrawl', mimeTypeFilter });
+  for (const pattern of ['(a+)+', '(a|a)*', 'a.*a.*a.*b', '[a-z]+']) {
+    assert.equal((await list(pattern)).error.code, 'INVALID_INPUT', pattern);
+  }
+  assert.deepEqual(paths(await list('image/svg+xml')), ['example.com/b']);
+  assert.deepEqual(paths(await list('text/html|image/.*')), ['example.com/b', 'example.com/c']);
+  assert.deepEqual(paths(await list('.*html')), ['example.com/c']);
+  assert.deepEqual(paths(await list('text')), []);
+});
+
 test('only crawls within the dates are read', async () => {
   const s = await server();
   const crawl = fakeCrawl(CRAWLS);
