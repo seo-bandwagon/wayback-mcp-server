@@ -6,6 +6,8 @@ const MAX_BYTES = 20 * 1024 * 1024;
 // Where a page has to declare its character set
 const CHARSET_SCAN_BYTES = 4096;
 const HEADER_SCAN_CHARS = 200;
+// Bytes 80 to 9F in windows-1252. Some Node versions (20 and 25.2 among them) decode them as control characters
+const WINDOWS_1252 = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ';
 
 const unreadable = (reason: string) => new WaybackApiError({
   code: ERROR_CODES.PARSE_ERROR,
@@ -45,7 +47,11 @@ function decode(body: Buffer, contentType: string): string {
     .match(/<meta[^>]{1,300}?charset\s{0,9}=\s{0,9}["']?([\w-]+)/i)?.[1]
     ?.replace(/^utf-16.*$/i, 'utf-8');  // a page whose declaration can be read this way is not UTF-16
   try {
-    return new TextDecoder(served ?? declared ?? 'utf-8').decode(body);
+    const decoder = new TextDecoder(served ?? declared ?? 'utf-8');
+    const text = decoder.decode(body);
+    return decoder.encoding === 'windows-1252'
+      ? text.replace(/[\x80-\x9f]/g, c => WINDOWS_1252[c.charCodeAt(0) - 0x80])
+      : text;
   } catch {
     return new TextDecoder().decode(body);  // a character set that does not exist
   }
