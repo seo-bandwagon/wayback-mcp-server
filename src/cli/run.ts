@@ -125,13 +125,13 @@ export async function run(argv: string[], client: WaybackClient): Promise<{ text
   const result = await handlers.get(command.tool)!(input.args);
   const wrongInput = result.code === ERROR_CODES.INVALID_INPUT || result.code === ERROR_CODES.INVALID_TIMESTAMP;
   const code = !result.isError ? 0 : wrongInput ? 2 : 1;
-  if (input.json) return { text: result.text, code };
+  if (input.json) return { text: format.printableJson(result.text), code };
 
   const data = JSON.parse(result.text);
   if (wrongInput) return { text: `${data.error.message}\n(help ${name} lists the options)`, code };
-  if (result.isError) return { text: format.failure(data.error), code };
+  if (result.isError) return { text: format.printable(format.failure(data.error)), code };
   const text = command.print(data, input.args);
   // Common Crawl's copy hides a block, which the reader needs to know about
   const until = data.source === 'commoncrawl' && input.args.source !== 'commoncrawl' && client.getRateLimiter().pausedUntil('content');
-  return { text: until ? `${format.blocked('content', until)}\n${text}` : text, code };
+  return { text: format.printable(until ? `${format.blocked('content', until)}\n${text}` : text), code };
 }

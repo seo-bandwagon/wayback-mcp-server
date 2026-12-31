@@ -83,6 +83,27 @@ test('cut-off lists say how to continue', async () => {
   assert.match((await cli('urls', 'example.com')).text, /More exist.*--resume-key 'com,example\)\/b 2018'/);
 });
 
+test('a resume key made from a hostile address stays one shell word', async () => {
+  const key = "com,example)/a';echo${IFS}pwned;' 2018";
+  stub(() => cdx(SITE_HEADER, [['http://example.com/a', TS, '200', 'text/html', 'x']], key));
+  const { text } = await cli('urls', 'example.com');
+  const word = text.match(/--resume-key (.*)$/m)[1];
+  const shell = spawnSync('sh', ['-c', `printf '%s' ${word}`], { encoding: 'utf-8' });
+  assert.equal(shell.stdout, key);
+});
+
+test('archived pages cannot send control codes to the terminal or fake a line of output', async () => {
+  const hostile = PAGE.replace('Body text.', 'a\u001b]0;x\u0007b\u009bc').replace('<title>T<', '<title>T\nBLOCKED: fake<');
+  const s = await server();
+  stub((url) => isCdx(url) ? cdx(SITE_HEADER, [[PAGE_URL, TS, '200', 'text/html', 'x']]) : new Response(hostile, { status: 200 }));
+  for (const argv of [['content', PAGE_URL, TS], ['content', PAGE_URL, TS, '--include-raw-html'], ['content', PAGE_URL, TS, '--json'], ['research', 'example.com']]) {
+    const { text } = await run(argv, s.client);
+    assert.doesNotMatch(text, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/, argv.join(' '));
+    if (argv.length < 4) assert.doesNotMatch(text, /^BLOCKED/m, argv.join(' '));
+  }
+  assert.match(JSON.parse((await run(['content', PAGE_URL, TS, '--json'], s.client)).text).textContent, /\u009bc/);
+});
+
 test('page text is cut to the limit, and says so', async () => {
   stub(() => new Response(PAGE.replace('Body text.', 'word '.repeat(5000)), { status: 200 }));
   const cut = await cli('content', PAGE_URL, TS);

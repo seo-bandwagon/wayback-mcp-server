@@ -15,7 +15,15 @@ import type { Endpoint } from '../utils/rate-limiter.js';
 const ARCHIVE = 'https://web.archive.org/web';
 const BY_HAND = 'The date requested can be opened in a browser';
 const secure = (url: string) => url.replace(/^http:/, 'https:');
+/** Quoted for a shell: the key holds an archived address, which anyone can choose */
+const shellWord = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 const lines = (...parts: (string | false | undefined)[]) => parts.filter(p => typeof p === 'string').join('\n');
+
+// Everything but tab and newline: archived pages could use the rest to control a terminal
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+export const printable = (text: string) => text.replace(CONTROL, '');
+/** JSON already escapes the lower ones; escape the others the same way, so the value is unchanged */
+export const printableJson = (json: string) => json.replace(CONTROL, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 export function failure({ code, message, details }: WaybackError): string {
   return lines(`LOOKUP FAILED (${code}): ${message}`, details && outline(details));
@@ -116,7 +124,7 @@ export function urls(r: SiteUrlsResponse): string {
       u.mimeType !== 'text/html' && u.mimeType
     ].filter(Boolean).join('  ')),
     r.note,
-    r.truncated && r.resumeKey && `More exist. Continue with the same options and --resume-key '${r.resumeKey}'`
+    r.truncated && r.resumeKey && `More exist. Continue with the same options and --resume-key ${shellWord(r.resumeKey)}`
   );
 }
 
@@ -141,7 +149,7 @@ export function content(r: SnapshotContentResponse, args: Record<string, unknown
 export function research(r: ResearchResult): string {
   return lines(
     ...r.notes,
-    ...r.urls.map(u => `${u.timestamp}  ${u.url}${u.title ? `  ${u.title}` : ''}`),
+    ...r.urls.map(u => `${u.timestamp}  ${u.url}${u.title ? `  ${u.title.replace(/\s+/g, ' ')}` : ''}`),
     r.urls.length > 0 && `Links: ${ARCHIVE}/<timestamp>/<url>`,
     ...r.findings.map(f => `mentions ${f.type}: ${f.timestamp}  ${f.url}`),
     r.externalDomains.length > 0 && `Links out to: ${r.externalDomains.join(', ')}`
