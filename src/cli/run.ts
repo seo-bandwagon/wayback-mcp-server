@@ -132,7 +132,8 @@ export async function run(argv: string[], client: WaybackClient): Promise<{ text
   if (wrongInput) return { text: `${data.error.message}\n(help ${name} lists the options)`, code };
   if (result.isError) return { text: format.printable(format.failure(data.error)), code };
   const text = command.print(data, input.args);
-  // Common Crawl's copy hides a block, which the reader needs to know about
-  const until = data.source === 'commoncrawl' && input.args.source !== 'commoncrawl' && client.getRateLimiter().pausedUntil('content');
-  return { text: format.printable(until ? `${format.blocked('content', until)}\n${text}` : text), code };
+  // Common Crawl's answer hides a block, which the reader needs to know about
+  const endpoint = name === 'urls' ? 'cdx' : 'content';
+  const until = data.source === 'commoncrawl' && input.args.source !== 'commoncrawl' && client.getRateLimiter().pausedUntil(endpoint);
+  return { text: format.printable(until ? `${format.blocked(endpoint, until)}\n${text}` : text), code };
 }

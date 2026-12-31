@@ -4,6 +4,7 @@ import { CdxApi } from '../api/cdx.js';
 import { SnapshotsApi } from '../api/snapshots.js';
 import { DiffService } from '../api/diff.js';
 import { ResearchApi } from '../api/research.js';
+import { SiteUrlsApi } from '../api/site-urls.js';
 import { DomainApi } from '../api/domain.js';
 import { usageReport } from '../api/usage.js';
 import { formatError } from '../utils/errors.js';
@@ -17,6 +18,7 @@ import {
   ChangesTimelineQuerySchema,
   AnalyzeChangesQuerySchema,
   SiteUrlsQuerySchema,
+  SiteUrlsSourceSchema,
   PageSourceSchema
 } from '../types/index.js';
 import type { BulkCheckQuery, BulkCheckResponse, BulkCheckResult } from '../types/index.js';
@@ -89,6 +91,7 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
   const snapshotsApi = new SnapshotsApi(client);
   const diffService = new DiffService(client);
   const researchApi = new ResearchApi(client);
+  const siteUrlsApi = new SiteUrlsApi(client);
   const domainApi = new DomainApi(client);
 
   const handlers = new Map<string, ToolHandler>();
@@ -364,6 +367,11 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
             enum: ['urlkey', 'oldest', 'newest', 'captures'],
             description: 'Order of the URLs returned (default: urlkey, alphabetical). Sorting happens after fetching, so it orders the URLs found, not the whole site. newest and captures also count captures, which finds fewer URLs on heavily archived sites.'
           },
+          source: {
+            type: 'string',
+            enum: ['auto', 'wayback', 'commoncrawl', 'both'],
+            description: 'auto (default): the Wayback Machine, or Common Crawl when the Internet Archive refuses or does not answer. "both" adds the URLs only Common Crawl has, often a few percent more, and takes about a minute; the limit then holds for each archive. Common Crawl is read a few crawls at a time: the same call again reads further ones, and crawls says how many of them were read.'
+          },
           resumeKey: {
             type: 'string',
             description: 'Continue a truncated result: pass the resumeKey it returned, with the same other options. Not available when captures are counted.'
@@ -489,7 +497,7 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
   register('wayback_bulk_check', BulkCheckQuerySchema, bulkCheck);
   register('wayback_get_changes_timeline', ChangesTimelineQuerySchema, p => cdxApi.getChangesTimeline(p));
   register('wayback_analyze_changes', AnalyzeChangesQuerySchema, p => diffService.analyzeChanges(p));
-  register('wayback_get_site_urls', SiteUrlsQuerySchema, p => cdxApi.getSiteUrls(p));
+  register('wayback_get_site_urls', SiteUrlsQuerySchema.extend({ source: SiteUrlsSourceSchema.optional().default('auto') }), p => siteUrlsApi.getSiteUrls(p));
   register('wayback_extract_links', ExtractLinksSchema, p => researchApi.extractLinks(p));
   register('wayback_research_domain', ResearchDomainSchema, p => researchApi.researchDomain(p));
   register('wayback_domain_history', DomainHistorySchema, p => domainApi.getHistory(p.domain));

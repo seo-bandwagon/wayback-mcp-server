@@ -400,6 +400,10 @@ export const SiteUrlsQuerySchema = z.object({
 
 export type SiteUrlsQuery = z.infer<typeof SiteUrlsQuerySchema>;
 
+/** auto: the Wayback Machine, or Common Crawl when it does not answer. both: also the URLs only Common Crawl has */
+export const SiteUrlsSourceSchema = z.enum(['auto', 'wayback', 'commoncrawl', 'both']);
+export type SiteUrlsSource = z.infer<typeof SiteUrlsSourceSchema>;
+
 export interface SiteUrl {
   url: string;
   firstCapture: string;
@@ -407,9 +411,18 @@ export interface SiteUrl {
   captureCount?: number;
   statusCode: string;
   mimeType: string;
+  source?: 'commoncrawl';  // in a list from both archives, set where only Common Crawl has it
+}
+
+/** Which of Common Crawl's crawls a list was made from */
+export interface CrawlsRead {
+  read: string[];
+  available: number;  // within the dates asked for
+  failed?: string[];
 }
 
 export interface SiteUrlsResponse {
+  source?: 'wayback' | 'commoncrawl' | 'both';
   url: string;
   matchType: string;
   dateRange: {
@@ -425,6 +438,8 @@ export interface SiteUrlsResponse {
   mimeTypeSummary: Record<string, number>;
   truncated?: boolean;
   resumeKey?: string;
+  onlyInCommonCrawl?: number;
+  crawls?: CrawlsRead;
   note?: string;
 }
 

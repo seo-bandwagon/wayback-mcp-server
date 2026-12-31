@@ -3,6 +3,7 @@ import type {
   BulkCheckResponse,
   ChangesTimelineResponse,
   CompareSnapshotsResponse,
+  SiteUrl,
   SiteUrlsResponse,
   SnapshotContentResponse,
   SnapshotsResponse,
@@ -116,18 +117,27 @@ export function timeline(r: ChangesTimelineResponse): string {
 }
 
 export function urls(r: SiteUrlsResponse): string {
-  if (r.urls.length === 0) return `No captures found under ${r.url} with these filters.`;
+  if (r.urls.length === 0) {
+    return lines(`No captures found under ${r.url} ${r.source === 'commoncrawl' ? 'in the Common Crawl crawls read,' : ''} with these filters.`.replace(/ +/g, ' '), r.note);
+  }
+  const crawlOnly = r.source === 'commoncrawl';
+  const extra = r.urls.filter(u => u.source === 'commoncrawl');
+  const row = (u: SiteUrl) => [
+    u.firstCapture,
+    u.url,
+    u.captureCount !== undefined && `${u.captureCount} captures to ${u.lastCapture}`,
+    u.statusCode !== '200' && u.statusCode,
+    u.mimeType !== 'text/html' && u.mimeType
+  ].filter(Boolean).join('  ');
+  const read = 'Read one with: content <url> <timestamp> --source commoncrawl';
   return lines(
-    `${r.totalUrls} URLs${r.subdomains.length > 0 ? `, subdomains: ${r.subdomains.join(', ')}` : ''}. First capture, then URL. Links: ${ARCHIVE}/<timestamp>/<url>`,
-    ...r.urls.map(u => [
-      u.firstCapture,
-      u.url,
-      u.captureCount !== undefined && `${u.captureCount} captures to ${u.lastCapture}`,
-      u.statusCode !== '200' && u.statusCode,
-      u.mimeType !== 'text/html' && u.mimeType
-    ].filter(Boolean).join('  ')),
-    r.note,
-    r.truncated && r.resumeKey && `More exist. Continue with the same options and --resume-key ${shellWord(r.resumeKey)}`
+    `${r.totalUrls} URLs${crawlOnly ? ' in Common Crawl' : ''}${r.subdomains.length > 0 ? `, subdomains: ${r.subdomains.join(', ')}` : ''}. ` +
+      `First capture, then URL. ${crawlOnly ? read : `Links: ${ARCHIVE}/<timestamp>/<url>`}`,
+    ...r.urls.filter(u => u.source !== 'commoncrawl').map(row),
+    extra.length > 0 && `\nOnly in Common Crawl (${extra.length}), so without a web.archive.org link. ${read}`,
+    ...extra.map(row),
+    r.note && `\n${r.note}`,
+    r.truncated && r.resumeKey && `More exist. Continue with the same options and ${r.source === 'both' ? '--source wayback ' : ''}--resume-key ${shellWord(r.resumeKey)}`
   );
 }
 

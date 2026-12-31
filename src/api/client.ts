@@ -259,7 +259,7 @@ export class WaybackClient {
     if (until) throw this.crawlPausedError(until);
   }
 
-  private crawlPausedError(until: number, code: string = ERROR_CODES.RATE_LIMITED): WaybackApiError {
+  crawlPausedError(until: number, code: string = ERROR_CODES.RATE_LIMITED): WaybackApiError {
     return new WaybackApiError({
       code,
       message: 'Common Crawl refused requests or was overloaded, so requests to it are paused for all sessions; ' +

@@ -25,6 +25,22 @@ function escapeOnce(text: string): string {
   return bytes.replace(/[\x00-\x20\x7f-\xff#%]/g, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'));
 }
 
+/** Keys from `from` up to, but not including, `until` */
+export interface KeyRange {
+  from: string;
+  until: string;
+}
+
+/** The keys of a whole site or a part of it. They follow one another: subdomains (com,example,shop) come right after com,example) */
+export function siteKeys(url: string, matchType: 'exact' | 'prefix' | 'host' | 'domain'): KeyRange | null {
+  const key = surtKey(url);
+  if (!key) return null;
+  const host = key.slice(0, key.indexOf(')')).replace(/:\d+$/, '');
+  if (matchType === 'domain') return { from: `${host})`, until: `${host}-` };  // "-" sorts right after ","
+  const start = matchType === 'exact' ? `${key} ` : matchType === 'host' ? key.slice(0, key.indexOf(')') + 1) : key;
+  return { from: start, until: start.slice(0, -1) + String.fromCharCode(start.charCodeAt(start.length - 1) + 1) };
+}
+
 /** The index orders ?id=1&id2=3 by name first, which sorting the whole text would not: "2" comes before "=" */
 function byNameThenValue(a: string, b: string): number {
   const [[nameA, valueA], [nameB, valueB]] = [a, b].map(arg => {

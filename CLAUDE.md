@@ -64,6 +64,7 @@ src/
 │   ├── crawl-list.ts     # Crawl list for when Common Crawl's cannot be fetched
 │   ├── diff.ts           # Snapshot comparison service
 │   ├── research.ts       # Link extraction and domain research
+│   ├── site-urls.ts      # URL lists of a site: Wayback, Common Crawl or both
 │   ├── domain.ts         # Registration, certificates and first capture of a domain name
 │   └── usage.ts          # Report built from the request log
 ├── cache/cache.ts        # One file per cached entry
@@ -100,6 +101,13 @@ Every request to the Archive must go through `client.get()` or `client.getCdx()`
 - When both archives fail, the error is the Archive's, with Common Crawl's in `details.commonCrawl`.
 - Pages are found by a binary search of a crawl's `cluster.idx`. Its lookup server (`index.commoncrawl.org`) is used only for the list of crawls: it is overloaded and blocks heavy users.
 - `wayback_research_domain` does not use the fallback.
+
+`SiteUrlsApi` does the same for URL lists, with one more choice, `both`. Rules to keep:
+
+- A site's keys follow one another in the index (`com,example)` then `com,example,shop)`), so one search per crawl lists it. At most 5 index blocks (15,000 captures) are read per crawl; more sets `truncated`.
+- Crawls are read spread over the years until 45 seconds have passed. Those read are cached for 90 days, so the same call again reads further ones; `crawls` and the note say how many were read.
+- `both` keeps Wayback's list as it is and appends what only Common Crawl has, marked `source: commoncrawl`. If Common Crawl fails, Wayback's list is still returned.
+- `resumeKey` belongs to the Wayback list, so it never falls back.
 
 ## Command Line and Skill
 

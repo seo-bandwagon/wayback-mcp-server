@@ -23,7 +23,7 @@ export interface PagesRead {
 }
 
 /** Whether the Internet Archive is not serving pages, as opposed to not having this one */
-function isNotServing(error: unknown): boolean {
+export function isNotServing(error: unknown): boolean {
   if (!(error instanceof WaybackApiError)) return error instanceof TypeError;  // fetch() could not connect
   if (error.code === ERROR_CODES.API_ERROR) return Number(error.details?.status) >= 500;
   return error.code === ERROR_CODES.BLOCKED || error.code === ERROR_CODES.RATE_LIMITED || error.code === ERROR_CODES.TIMEOUT;

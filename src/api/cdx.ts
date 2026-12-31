@@ -273,7 +273,7 @@ export class CdxApi {
       limit: String(countCaptures ? Math.min(params.limit * 10, 100000) : params.limit)
     });
 
-    let siteUrls: SiteUrl[] = countCaptures
+    const found: SiteUrl[] = countCaptures
       ? this.aggregateByUrl(rows)
       : rows.map(row => ({
           url: row[0],
@@ -282,36 +282,8 @@ export class CdxApi {
           mimeType: row[3] || 'text/html'
         }));
 
-    const subdomains = params.matchType === 'domain'
-      ? this.extractSubdomains(siteUrls.map(u => u.url), normalizedUrl)
-      : [];
-
-    if (params.matchType === 'domain' && !params.includeSubdomains) {
-      const baseDomain = this.hostOf(normalizedUrl).replace(/^www\./, '');
-      siteUrls = siteUrls.filter(u => this.hostOf(u.url).replace(/^www\./, '') === baseDomain);
-    }
-
-    switch (params.sortBy) {
-      case 'oldest':
-        siteUrls.sort((a, b) => a.firstCapture.localeCompare(b.firstCapture));
-        break;
-      case 'newest':
-        siteUrls.sort((a, b) => b.lastCapture!.localeCompare(a.lastCapture!));
-        break;
-      case 'captures':
-        siteUrls.sort((a, b) => b.captureCount! - a.captureCount!);
-        break;
-      // 'urlkey' is default CDX order, no sort needed
-    }
-
-    const truncated = !!resumeKey || siteUrls.length > params.limit;
-    siteUrls = siteUrls.slice(0, params.limit);
-
-    // Analyze path structure
-    const pathStructure = this.analyzePathStructure(siteUrls.map(u => u.url));
-
-    // Summarize MIME types
-    const mimeTypeSummary = this.summarizeMimeTypes(siteUrls);
+    const { urls, subdomains, cut } = this.arrangeUrls(found, params);
+    const truncated = !!resumeKey || cut;
 
     const response: SiteUrlsResponse = {
       url: params.url,
@@ -321,12 +293,9 @@ export class CdxApi {
         to: params.to || '',
         specified: !!(params.from || params.to)
       },
-      totalUrls: siteUrls.length,
-      totalCaptures: countCaptures ? rows.length : undefined,
-      urls: siteUrls,
+      ...this.describeUrls(urls),
       subdomains,
-      pathStructure,
-      mimeTypeSummary,
+      totalCaptures: countCaptures ? rows.length : undefined,
       truncated,
       // After counting, the key continues past rows whose URLs were cut from this result
       resumeKey: countCaptures ? undefined : resumeKey,
@@ -339,6 +308,40 @@ export class CdxApi {
     cache.set(cacheKey, response, CACHE_TTL.CDX_QUERIES);
 
     return response;
+  }
+
+  /** Put a site's URLs, given in alphabetical order, into the order and number asked for */
+  arrangeUrls(found: SiteUrl[], params: SiteUrlsQuery): { urls: SiteUrl[]; subdomains: string[]; cut: boolean } {
+    const site = this.normalizeUrlForCdx(params.url);
+    const subdomains = params.matchType === 'domain' ? this.extractSubdomains(found.map(u => u.url), site) : [];
+
+    let urls = [...found];
+    if (params.matchType === 'domain' && !params.includeSubdomains) {
+      const baseDomain = this.hostOf(site).replace(/^www\./, '');
+      urls = urls.filter(u => this.hostOf(u.url).replace(/^www\./, '') === baseDomain);
+    }
+
+    switch (params.sortBy) {
+      case 'oldest':
+        urls.sort((a, b) => a.firstCapture.localeCompare(b.firstCapture));
+        break;
+      case 'newest':
+        urls.sort((a, b) => b.lastCapture!.localeCompare(a.lastCapture!));
+        break;
+      case 'captures':
+        urls.sort((a, b) => b.captureCount! - a.captureCount!);
+        break;
+    }
+    return { urls: urls.slice(0, params.limit), subdomains, cut: urls.length > params.limit };
+  }
+
+  describeUrls(urls: SiteUrl[]): Pick<SiteUrlsResponse, 'totalUrls' | 'urls' | 'pathStructure' | 'mimeTypeSummary'> {
+    return {
+      totalUrls: urls.length,
+      urls,
+      pathStructure: this.analyzePathStructure(urls.map(u => u.url)),
+      mimeTypeSummary: this.summarizeMimeTypes(urls)
+    };
   }
 
   /**

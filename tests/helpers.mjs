@@ -69,9 +69,9 @@ export function warc(url, body, { http = 'Content-Type: text/html; charset=utf-8
 
 /**
  * A fake Common Crawl. `crawls` maps a crawl id to its captures: { key, timestamp, url, title, ... }.
- * `blockLines` sets how many captures share an index block.
+ * `blockLines` sets how many captures share an index block, `days` how long a crawl lasts.
  */
-export function fakeCrawl(crawls, { blockLines = 2, fail = () => undefined } = {}) {
+export function fakeCrawl(crawls, { blockLines = 2, days = 0, fail = () => undefined } = {}) {
   const files = new Map();
   const requests = [];
   for (const [id, captures] of Object.entries(crawls)) {
@@ -103,8 +103,8 @@ export function fakeCrawl(crawls, { blockLines = 2, fail = () => undefined } = {
     if (path === 'collinfo.json') {
       return Response.json(Object.keys(crawls).map((id) => {
         const [, year, week] = id.match(/(\d{4})-(\d\d)$/);
-        const from = new Date(Date.UTC(year, 0, 1 + (week - 1) * 7)).toISOString();
-        return { id, from: from.slice(0, 19), to: from.slice(0, 19) };
+        const day = (after) => new Date(Date.UTC(year, 0, 1 + (week - 1) * 7 + after)).toISOString().slice(0, 19);
+        return { id, from: day(0), to: day(days) };
       }));
     }
     const file = files.get(path);

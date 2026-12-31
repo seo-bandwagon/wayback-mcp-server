@@ -84,6 +84,7 @@ The Internet Archive sometimes refuses page reads from automated tools, or is do
 - Common Crawl is a sample of the web since 2013. Many pages and dates are missing, inner pages of small sites most of all.
 - A first read takes about 15 seconds, because the page is looked up in the index files one request at a time.
 - A page the Archive does not hold, or was asked to leave out, is not looked up in Common Crawl unless you ask for it.
+- `wayback_get_site_urls` also turns to Common Crawl when the Archive does not answer. With `source: "both"` it adds the URLs only Common Crawl has: 43 for a site with 1,937 in the Wayback Machine, 3 for one with 218. That takes about a minute, because its index is read crawl by crawl. The result says how many crawls were read; the same request again reads further ones.
 - Use of its data is subject to [Common Crawl's terms](https://commoncrawl.org/terms-of-use).
 
 ## Domain History
