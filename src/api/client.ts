@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { mkdirSync } from 'fs';
 import { dirname, join } from 'path';
-import { RateLimiter, type Endpoint } from '../utils/rate-limiter.js';
+import { RateLimiter, isArchive, type Endpoint } from '../utils/rate-limiter.js';
 import { RequestLog, type Outcome } from '../utils/request-log.js';
 import { VERSION } from '../utils/version.js';
 import { Cache } from '../cache/cache.js';
@@ -15,6 +15,8 @@ const MAX_RETRY_AFTER_MS = 60 * 1000;
 
 // Index queries take 20-30 seconds when the Archive is busy
 const TIMEOUT_MS = 60 * 1000;
+// crt.sh was seen to take 50 seconds on an ordinary day
+const CERTIFICATES_TIMEOUT_MS = 90 * 1000;
 
 // Enough of a refusal page to see the reason and any reference code
 const REPLY_CHARS = 1000;
@@ -93,43 +95,72 @@ export class WaybackClient {
   async get(url: string, endpoint: Endpoint): Promise<{ text: string; finalUrl: string }> {
     for (let attempt = 1; ; attempt++) {
       this.throwIfPaused(endpoint);
-      const waitedMs = await this.rateLimiter.acquire(endpoint);
-      this.throwIfPaused(endpoint);  // another request may have been blocked while this one waited
-      const started = Date.now();
-      const reply = await this.send(url);
-      const { outcome, status, retryAfterMs } = reply;
-
-      this.log.request({
-        endpoint,
-        url,
-        attempt,
-        outcome,
-        status,
-        ms: Date.now() - started,
-        waitedMs,
-        started,
-        bytes: outcome === 'ok' ? Buffer.byteLength(reply.text) : undefined,
-        retryAfterMs: retryAfterMs ?? undefined,
-        reply: outcome === 'ok' ? undefined : this.readable(reply)
-      });
+      const reply = await this.sendLogged(url, endpoint, attempt);
+      const { outcome } = reply;
 
       // Retrying a refusal cannot help and adds to the traffic
       if (outcome === 'blocked') throw this.blockedError(endpoint, await this.rateLimiter.pauseAfterBlock(endpoint));
-      if (outcome === 'rate_limited') throw this.rateLimitedError(await this.rateLimiter.pauseAfterRateLimit(retryAfterMs));
+      if (outcome === 'rate_limited') throw this.rateLimitedError(await this.rateLimiter.pauseAfterRateLimit(reply.retryAfterMs));
 
       if (outcome === 'ok' || outcome === 'archived_error' || outcome === 'not_found') await this.rateLimiter.clearBlocks(endpoint);
       if (outcome === 'ok') return reply;
-
-      const retryable = outcome === 'unavailable' ||
-        outcome === 'network_error' || (outcome === 'http_error' && status! >= 500);
-      const waitTime = retryAfterMs ?? Math.pow(2, attempt) * 1000;
-      if (!retryable || attempt >= MAX_ATTEMPTS || waitTime > MAX_RETRY_AFTER_MS) {
-        throw this.toError(reply);
-      }
-
-      console.error(`Request failed (${status ?? outcome}). Retrying in ${waitTime}ms...`);
-      await this.sleep(waitTime);
+      if (!(await this.waitToRetry(reply, attempt))) throw this.toError(reply);
     }
+  }
+
+  /**
+   * Ask about a domain name outside the archives: its registry, reached through rdap.org, or the
+   * certificate log crt.sh. HTTP 400, 404 and 422 are answers here ("no such name"), so they are returned.
+   */
+  async getRecord(url: string, endpoint: 'registry' | 'certificates'): Promise<{ status: number; text: string; finalUrl: string }> {
+    for (let attempt = 1; ; attempt++) {
+      const reply = await this.sendLogged(url, endpoint, attempt);
+      const { outcome, status, text, finalUrl } = reply;
+      if (status !== undefined && (outcome === 'ok' || [400, 404, 422].includes(status))) return { status, text, finalUrl };
+
+      if (!(await this.waitToRetry(reply, attempt))) {
+        throw new WaybackApiError({
+          code: outcome === 'timeout' ? ERROR_CODES.TIMEOUT : outcome === 'rate_limited' ? ERROR_CODES.RATE_LIMITED : ERROR_CODES.API_ERROR,
+          message: `${endpoint === 'registry' ? 'The domain registry' : 'The certificate log crt.sh'} did not answer ` +
+            `(${status ? `HTTP ${status}` : outcome.replace('_', ' ')}). Try again later.`
+        });
+      }
+    }
+  }
+
+  private async sendLogged(url: string, endpoint: Endpoint, attempt: number): Promise<Reply> {
+    const waitedMs = await this.rateLimiter.acquire(endpoint);
+    this.throwIfPaused(endpoint);  // another request may have been blocked while this one waited
+    const started = Date.now();
+    const reply = await this.send(url, endpoint === 'certificates' ? CERTIFICATES_TIMEOUT_MS : TIMEOUT_MS);
+    const { outcome, status, retryAfterMs } = reply;
+
+    this.log.request({
+      endpoint,
+      url,
+      attempt,
+      outcome,
+      status,
+      ms: Date.now() - started,
+      waitedMs,
+      started,
+      bytes: outcome === 'ok' ? Buffer.byteLength(reply.text) : undefined,
+      retryAfterMs: retryAfterMs ?? undefined,
+      reply: outcome === 'ok' ? undefined : this.readable(reply)
+    });
+    return reply;
+  }
+
+  /** Wait until a failed request may be sent again; false when that would not help */
+  private async waitToRetry({ outcome, status, retryAfterMs }: Reply, attempt: number): Promise<boolean> {
+    const retryable = outcome === 'rate_limited' || outcome === 'unavailable' ||
+      outcome === 'network_error' || (outcome === 'http_error' && status! >= 500);
+    const waitTime = retryAfterMs ?? Math.pow(2, attempt) * 1000;
+    if (!retryable || attempt >= MAX_ATTEMPTS || waitTime > MAX_RETRY_AFTER_MS) return false;
+
+    console.error(`Request failed (${status ?? outcome}). Retrying in ${waitTime}ms...`);
+    await this.sleep(waitTime);
+    return true;
   }
 
   /**
@@ -284,11 +315,11 @@ export class WaybackClient {
     return `${this.SNAPSHOT_BASE}/${timestamp}id_/${url}`;
   }
 
-  private async send(url: string): Promise<Reply> {
+  private async send(url: string, timeoutMs: number): Promise<Reply> {
     try {
       const response = await fetch(url, {
         headers: { 'User-Agent': userAgent(this.model.getStore()), 'Accept': 'application/json, text/html, */*' },
-        signal: AbortSignal.timeout(TIMEOUT_MS)
+        signal: AbortSignal.timeout(timeoutMs)
       });
       // A refusal is still a refusal when its text gets lost on the way
       const text = response.ok ? await response.text() : await response.text().catch(() => '');
@@ -319,7 +350,7 @@ export class WaybackClient {
   private throwIfPaused(endpoint: Endpoint): void {
     const pausedUntil = this.rateLimiter.pausedUntil(endpoint);
     if (pausedUntil) throw this.blockedError(endpoint, pausedUntil);
-    const limitedUntil = this.rateLimiter.limitedUntil();
+    const limitedUntil = isArchive(endpoint) && this.rateLimiter.limitedUntil();
     if (limitedUntil) throw this.rateLimitedError(limitedUntil);
   }
 

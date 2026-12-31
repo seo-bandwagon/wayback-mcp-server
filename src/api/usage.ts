@@ -1,13 +1,14 @@
 import type { WaybackClient } from './client.js';
 import type { RequestEntry, ToolEntry } from '../utils/request-log.js';
-import type { Endpoint } from '../utils/rate-limiter.js';
+import { isArchive, type Endpoint } from '../utils/rate-limiter.js';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 const isRefusal = (r: RequestEntry) => r.outcome === 'blocked' || r.outcome === 'rate_limited';
-const isCrawl = (r: RequestEntry) => r.endpoint === 'commoncrawl';
+/** Who received it */
+const receiver = ({ endpoint }: RequestEntry) => isArchive(endpoint) ? 'archive' : endpoint;
 const time = (r: { t: string }) => Date.parse(r.t);
 
 function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
@@ -37,15 +38,15 @@ export function usageReport(client: WaybackClient, days: number) {
   const entries = client.log.read(since - DAY);
   const all = entries.filter((e): e is RequestEntry => e.type === 'request');
   const recent = all.filter(r => time(r) >= since);
-  const requests = recent.filter(r => !isCrawl(r));
+  const requests = recent.filter(r => receiver(r) === 'archive');
   const calls = entries.filter((e): e is ToolEntry =>
     e.type === 'tool' && time(e) >= since && e.tool !== 'wayback_usage_report');
 
   const endpoints: Record<string, unknown> = {};
-  for (const endpoint of ['availability', 'cdx', 'content', 'commoncrawl'] as Endpoint[]) {
+  for (const endpoint of ['availability', 'cdx', 'content', 'commoncrawl', 'registry', 'certificates'] as Endpoint[]) {
     const own = recent.filter(r => r.endpoint === endpoint);
     const pausedUntil = client.getRateLimiter().pausedUntil(endpoint);
-    const nextTry = pausedUntil ?? (endpoint === 'commoncrawl' ? null : client.getRateLimiter().limitedUntil());
+    const nextTry = pausedUntil ?? (isArchive(endpoint) ? client.getRateLimiter().limitedUntil() : null);
     if (own.length === 0 && !nextTry) continue;
     endpoints[endpoint] = {
       requests: own.length,
@@ -66,8 +67,8 @@ export function usageReport(client: WaybackClient, days: number) {
     const before = previous.get(r.endpoint);
     previous.set(r.endpoint, r);
     if (!isRefusal(r) || (before && isRefusal(before)) || time(r) < since) continue;
-    // Only what the same archive received
-    const sentWithin = (ms: number) => all.filter(o => o !== r && isCrawl(o) === isCrawl(r) && time(o) <= time(r) && time(o) > time(r) - ms).length;
+    // Only what the same service received
+    const sentWithin = (ms: number) => all.filter(o => o !== r && receiver(o) === receiver(r) && time(o) <= time(r) && time(o) > time(r) - ms).length;
     refusals.push({
       time: r.t,
       endpoint: r.endpoint,
@@ -102,6 +103,6 @@ export function usageReport(client: WaybackClient, days: number) {
     refusals: refusals.slice(-10),
     tools,
     logFolder: client.log.dir,
-    note: 'The totals under requests are for the Internet Archive; Common Crawl has its own line under endpoints, and the counts per tool include both. Counts only requests sent by this server. Browsers, curl and other scripts on the same network also reach the archives and are not included. Times are UTC.'
+    note: 'The totals under requests are for the Internet Archive; Common Crawl, the domain registries and the certificate log have their own lines under endpoints, and the counts per tool include all of them. Counts only requests sent by this server. Browsers, curl and other scripts on the same network also reach these services and are not included. Times are UTC.'
   };
 }

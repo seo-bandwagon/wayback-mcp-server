@@ -4,6 +4,7 @@ import { CdxApi } from '../api/cdx.js';
 import { SnapshotsApi } from '../api/snapshots.js';
 import { DiffService } from '../api/diff.js';
 import { ResearchApi } from '../api/research.js';
+import { DomainApi } from '../api/domain.js';
 import { usageReport } from '../api/usage.js';
 import { formatError } from '../utils/errors.js';
 import {
@@ -36,6 +37,10 @@ const ResearchDomainSchema = z.object({
   fromYear: z.number().min(1996).max(2030).optional().default(1996),
   limit: z.number().min(1).max(1000).optional().default(100),
   processLimit: z.number().min(1).max(50).optional().default(20)
+});
+
+const DomainHistorySchema = z.object({
+  domain: z.string()
 });
 
 const UsageReportSchema = z.object({
@@ -84,6 +89,7 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
   const snapshotsApi = new SnapshotsApi(client);
   const diffService = new DiffService(client);
   const researchApi = new ResearchApi(client);
+  const domainApi = new DomainApi(client);
 
   const handlers = new Map<string, ToolHandler>();
 
@@ -424,10 +430,26 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
       }
     },
 
-    // 11. Usage Report
+    // 11. Domain History
+    {
+      name: 'wayback_domain_history',
+      description: 'When a domain name was registered and expires, its registrar, the names under it that ever had a public HTTPS certificate (often old subdomains no archive lists), and the first capture of its homepage. Points out signs that the name was registered before. Asks the domain registry (through rdap.org), crt.sh and the Internet Archive; crt.sh can take a minute. Works while page reads are blocked.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          domain: {
+            type: 'string',
+            description: 'Domain name (e.g., "example.com")'
+          }
+        },
+        required: ['domain']
+      }
+    },
+
+    // 12. Usage Report
     {
       name: 'wayback_usage_report',
-      description: 'Report what this server has sent to the Internet Archive and Common Crawl and how they answered: requests per day and tool, refusals with the reason given, how busy we were before each refusal, and whether a block is in force. Reads a local log and sends nothing. Use it when a tool reports BLOCKED or RATE_LIMITED.',
+      description: 'Report what this server has sent to the Internet Archive and its other sources and how they answered: requests per day and tool, refusals with the reason given, how busy we were before each refusal, and whether a block is in force. Reads a local log and sends nothing. Use it when a tool reports BLOCKED or RATE_LIMITED.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -470,6 +492,7 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
   register('wayback_get_site_urls', SiteUrlsQuerySchema, p => cdxApi.getSiteUrls(p));
   register('wayback_extract_links', ExtractLinksSchema, p => researchApi.extractLinks(p));
   register('wayback_research_domain', ResearchDomainSchema, p => researchApi.researchDomain(p));
+  register('wayback_domain_history', DomainHistorySchema, p => domainApi.getHistory(p.domain));
   register('wayback_usage_report', UsageReportSchema, p => usageReport(client, p.days));
 
   async function bulkCheck(params: BulkCheckQuery): Promise<BulkCheckResponse> {

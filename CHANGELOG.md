@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Request log: every request and the Archive's answer, in monthly files next to the cache
 - `wayback_usage_report` summarizes the log: volume, refusals with the reason given, and how busy the server was before each
 - When the Internet Archive refuses page reads or does not answer, pages are read from Common Crawl instead; every result names its `source`, and `source` chooses one archive
+- `wayback_domain_history`: a domain's registration, the names under it that had certificates, and its first capture, with signs that it was registered before
 - `resumeKey` option on `wayback_get_site_urls` continues a truncated result
 
 ### Changed
