@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
-export type Endpoint = 'availability' | 'cdx' | 'content' | 'commoncrawl';
+export type Endpoint = 'availability' | 'cdx' | 'content' | 'commoncrawl' | 'registry' | 'certificates';
 
 const MINUTE = 60 * 1000;
 
@@ -10,7 +10,9 @@ const LIMITS: Record<Endpoint, { requests: number; windowMs: number }> = {
   availability: { requests: 15, windowMs: MINUTE },
   cdx: { requests: 10, windowMs: MINUTE },     // index queries are heavier
   content: { requests: 5, windowMs: MINUTE },  // full page fetches
-  commoncrawl: { requests: 1, windowMs: 1000 } // many small reads, one a second as Common Crawl asks
+  commoncrawl: { requests: 1, windowMs: 1000 }, // many small reads, one a second as Common Crawl asks
+  registry: { requests: 10, windowMs: MINUTE }, // rdap.org refused 8 requests sent in 10 seconds
+  certificates: { requests: 5, windowMs: MINUTE } // crt.sh is slow and often overloaded
 };
 
 // After a block, how long before any session may try that endpoint again

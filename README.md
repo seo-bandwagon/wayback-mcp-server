@@ -72,7 +72,8 @@ npm start
 | `wayback_get_site_urls` | Get all archived URLs for a domain |
 | `wayback_extract_links` | List outbound links on an archived page |
 | `wayback_research_domain` | Read a domain's oldest pages and collect links and findings |
-| `wayback_usage_report` | Show what was sent to each archive and what was refused |
+| `wayback_domain_history` | When a domain was registered, its past subdomains and its first capture |
+| `wayback_usage_report` | Show what was sent to each service and what was refused |
 
 ## Common Crawl as a Second Source
 
@@ -84,6 +85,17 @@ The Internet Archive sometimes refuses page reads from automated tools, or is do
 - A first read takes about 15 seconds, because the page is looked up in the index files one request at a time.
 - A page the Archive does not hold, or was asked to leave out, is not looked up in Common Crawl unless you ask for it.
 - Use of its data is subject to [Common Crawl's terms](https://commoncrawl.org/terms-of-use).
+
+## Domain History
+
+`wayback_domain_history` looks at the domain name itself. It works while the Archive refuses page reads.
+
+- **Registration**: date, expiry, registrar and name servers, from the domain's registry through [rdap.org](https://about.rdap.org). Some country endings, such as `.de`, have no public lookup; the result then says so.
+- **Certificates**: every name under the domain that had a public HTTPS certificate, from [crt.sh](https://crt.sh). This often shows old subdomains that no archive lists. Names that never had a certificate are missing. crt.sh is slow and often does not answer; the other parts still do, and asking again later usually works.
+- **First capture** of the homepage in the Wayback Machine.
+- When a capture or certificate is older than the registration date, the result says so. The name was then probably registered before.
+
+These services see the domain you ask about.
 
 ## Example Usage
 
@@ -97,6 +109,7 @@ Once configured, you can ask:
 - "What SEO changes happened on this page between these dates?"
 - "What URLs have been archived for example.com?"
 - "Find all archived blog posts on moz.com"
+- "How old is example.com, and which subdomains did it have?"
 
 ### Command Line
 
@@ -157,6 +170,8 @@ The server implements conservative rate limiting to respect archive.org:
 - CDX queries: 10/minute
 - Content fetches: 5/minute
 - Common Crawl: 1/second
+- Domain registries: 10/minute
+- crt.sh: 5/minute
 
 These hold for all sessions on one computer together. If the Archive blocks the server as suspected bot traffic, that kind of request is paused for an hour instead of being retried. Common Crawl is paused for 10 minutes when it is overloaded, and for 24 hours when it refuses.
 
@@ -173,6 +188,7 @@ Every request, and the archive's answer, is written to `requests-YYYY-MM.jsonl` 
 - [Model Context Protocol](https://modelcontextprotocol.io) - The protocol this server implements
 - [Internet Archive](https://archive.org) - Data source for historical snapshots
 - [Common Crawl](https://commoncrawl.org) - Second source for page content
+- [rdap.org](https://about.rdap.org) and [crt.sh](https://crt.sh) - Domain registrations and certificates
 
 ## License
 

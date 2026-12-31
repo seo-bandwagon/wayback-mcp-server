@@ -81,5 +81,7 @@ export const CACHE_TTL = {
   PAGE: 604800,         // 7 days - archived content is immutable
   CDX_QUERIES: 43200,   // 12 hours - snapshot lists rarely change
   CRAWL_LIST: 604800,   // 7 days - Common Crawl adds about one crawl a month
-  CRAWL_INDEX: 7776000  // 90 days - a finished crawl never changes
+  CRAWL_INDEX: 7776000, // 90 days - a finished crawl never changes
+  REGISTRATION: 86400,  // 24 hours - expiry and name servers can change
+  CERTIFICATES: 604800  // 7 days - the log is slow, and history only grows
 };

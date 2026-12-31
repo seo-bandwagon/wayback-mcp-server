@@ -27,6 +27,7 @@ export const COMMANDS: Record<string, Command> = {
   urls: { tool: 'wayback_get_site_urls', about: 'archived URLs of a site', args: ['url'], defaults: { limit: 200 }, print: format.urls },
   links: { tool: 'wayback_extract_links', about: 'domains a capture links to', args: ['url'], print: format.noted },
   research: { tool: 'wayback_research_domain', about: 'read a site\'s oldest pages (slow)', args: ['domain'], print: format.research },
+  domain: { tool: 'wayback_domain_history', about: 'registration, past subdomains and first capture', args: ['domain'], print: format.domain },
   usage: { tool: 'wayback_usage_report', about: 'what was sent, refused or paused; sends nothing', args: [], print: format.usage }
 };
 

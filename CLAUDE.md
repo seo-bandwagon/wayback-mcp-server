@@ -64,6 +64,7 @@ src/
 │   ├── crawl-list.ts     # Crawl list for when Common Crawl's cannot be fetched
 │   ├── diff.ts           # Snapshot comparison service
 │   ├── research.ts       # Link extraction and domain research
+│   ├── domain.ts         # Registration, certificates and first capture of a domain name
 │   └── usage.ts          # Report built from the request log
 ├── cache/cache.ts        # One file per cached entry
 └── utils/
@@ -86,7 +87,7 @@ src/
 5. If cache miss, `client.get()` takes a rate limit slot, sends the request, logs it and retries if that can help
 6. Response parsed, cached, and returned as JSON (`isError` is set on failures)
 
-Every request to the Archive must go through `client.get()` or `client.getCdx()`, and every request to Common Crawl through `client.getCrawlRange()` or `client.getCrawlList()`; that is what keeps limits, block pauses and the log complete.
+Every request to the Archive must go through `client.get()` or `client.getCdx()`, every request to Common Crawl through `client.getCrawlRange()` or `client.getCrawlList()`, and every registry or certificate lookup through `client.getRecord()`; that is what keeps limits, block pauses and the log complete.
 
 ### Common Crawl Fallback
 
@@ -227,9 +228,23 @@ SEO-focused analysis of changes between two dates.
 
 Options are described in `src/tools/index.ts`.
 
-### 11. `wayback_usage_report`
+### 11. `wayback_domain_history`
 
-What this server sent to the Archive and how it answered. Reads the local log; sends nothing.
+Registration (RDAP), certificates (crt.sh) and first homepage capture of a domain name.
+
+| Parameter | Required | Description |
+|-----------|----------|-------------|
+| `domain` | Yes | Domain name; an address works too |
+
+Rules to keep:
+
+- Each source fails by itself: its part becomes `{ error }` and counts in `failedCount`. Only when all three fail is the call an error.
+- A 404 from rdap.org itself means the ending has no public lookup (`no_public_lookup`); a 404 from the registry means `not_registered`.
+- Registries know only the registered name, so the lookup starts at the last two labels and adds one at a time. Endings such as `co.uk` and `net.au` can answer too, without a registration date; `ENDINGS` lists the ones to skip. Not every registry gives dates (`.au` does not).
+
+### 12. `wayback_usage_report`
+
+What this server sent to the Archive and its other sources, and how they answered. Reads the local log; sends nothing.
 
 | Parameter | Required | Description |
 |-----------|----------|-------------|
@@ -280,6 +295,8 @@ Conservative limits respecting archive.org policies:
 | CDX | 10 req | 1 minute |
 | Content | 5 req | 1 minute |
 | Common Crawl | 1 req | 1 second |
+| Domain registries (rdap.org) | 10 req | 1 minute |
+| Certificate log (crt.sh) | 5 req | 1 minute |
 
 The limits hold for all sessions on one computer together: every open Claude session runs its own copy of this server, and they share `limits.json`. The limiter waits when a limit is reached.
 
@@ -299,13 +316,15 @@ TTL-based caching with automatic cleanup:
 | Snapshot list | 24 hours | Historical list stable |
 | Snapshot content | 7 days | Archived content immutable |
 | Timelines, site URLs | 12 hours | Balance freshness/performance |
+| Domain registrations | 24 hours | Expiry and name servers can change |
+| Certificates | 7 days | The log is slow, and history only grows |
 | Common Crawl's crawl list | 7 days | About one new crawl a month |
 | Common Crawl index answers, including "not held" | 90 days | A finished crawl never changes |
 
 ### Retry Logic
 
 Exponential backoff with smart retry decisions:
-- Max 3 attempts, 60-second timeout each; a timeout is not retried
+- Max 3 attempts, 60-second timeout each (crt.sh: 90); a timeout is not retried
 - Backoff: 2, then 4 seconds, or the reply's `Retry-After` up to 60 seconds
 - Blocked: fail immediately (no retry)
 - 429/503: Wait and retry
@@ -423,6 +442,13 @@ And these of Common Crawl:
 |------|----------|---------|
 | Index and pages | `https://data.commoncrawl.org/` | Find and read a page, by byte range |
 | Crawl list | `https://index.commoncrawl.org/collinfo.json` | Dates of the crawls, once a week |
+
+And for domain names:
+
+| Data | Endpoint | Purpose |
+|------|----------|---------|
+| Registration | `https://rdap.org/domain/{name}` | Redirects to the registry of the name's ending |
+| Certificates | `https://crt.sh/?q={name}&output=json` | Certificates issued for a domain and the names under it |
 
 ## Dependencies
 

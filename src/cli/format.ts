@@ -8,6 +8,7 @@ import type {
   SnapshotsResponse,
   WaybackError
 } from '../types/index.js';
+import type { DomainHistory } from '../api/domain.js';
 import type { ResearchResult } from '../api/research.js';
 import type { usageReport } from '../api/usage.js';
 import type { Endpoint } from '../utils/rate-limiter.js';
@@ -33,7 +34,9 @@ const KINDS: Record<Endpoint, string> = {
   availability: 'checks (check, bulk)',
   cdx: 'lists (snapshots, timeline, urls)',
   content: 'page reads (content, compare, analyze, links, research)',
-  commoncrawl: 'Common Crawl'
+  commoncrawl: 'Common Crawl',
+  registry: 'domain registrations (domain)',
+  certificates: 'certificate log (domain)'
 };
 const minute = (time: number | string) => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
@@ -153,6 +156,32 @@ export function research(r: ResearchResult): string {
     r.urls.length > 0 && `Links: ${ARCHIVE}/<timestamp>/<url>`,
     ...r.findings.map(f => `mentions ${f.type}: ${f.timestamp}  ${f.url}`),
     r.externalDomains.length > 0 && `Links out to: ${r.externalDomains.join(', ')}`
+  );
+}
+
+export function domain(r: DomainHistory): string {
+  const { registration: reg, certificates: certs, firstCapture: capture } = r;
+  const unchecked = (part: string, { error }: { error: string }) => `COULD NOT CHECK ${part}: ${error}`;
+  return lines(
+    'error' in reg ? unchecked('registration', reg)
+      : reg.status === 'not_registered' ? `${r.domain}: not registered now`
+      : reg.status === 'no_public_lookup' ? `${r.domain}: no public registration lookup for this ending, so its registration is unknown`
+      : [
+          `${reg.domain}: registered ${reg.registered ?? '(date not given)'}`,
+          reg.expires && `expires ${reg.expires}`,
+          reg.lastChanged && `last changed ${reg.lastChanged}`,
+          reg.registrar && `registrar ${reg.registrar}`,
+          reg.nameServers?.length && `name servers ${reg.nameServers.join(' ')}`
+        ].filter(Boolean).join(', '),
+    capture === null ? 'No capture of the homepage in the Wayback Machine'
+      : 'error' in capture ? unchecked('first capture', capture)
+      : `Homepage first captured ${capture.date}: ${secure(capture.waybackUrl)}`,
+    ...r.notes,
+    'error' in certs ? unchecked('certificates', certs)
+      : certs.total === 0 ? 'No public certificates found'
+      : `${certs.total} certificates, issued ${certs.firstIssued} to ${certs.lastIssued}. First issued, last expiry, name:`,
+    ...('names' in certs ? certs.names.map(n => `${n.firstIssued}  ${n.lastExpires}  ${n.name}`) : []),
+    'namesOmitted' in certs && certs.namesOmitted !== undefined && `${certs.namesOmitted} newer names not listed`
   );
 }
 
