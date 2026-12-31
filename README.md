@@ -18,27 +18,17 @@ MCP server for the Internet Archive's Wayback Machine. Enables AI assistants lik
 
 ## Installation
 
-### Option 1: OpenClaw Skill (Recommended)
+### Option 1: Agent Skill
 
-If you're using [OpenClaw](https://github.com/openclaw/openclaw), the Wayback skill is available out of the box:
+For Claude Code and other agents that read [Agent Skills](https://agentskills.io) and can run commands. The skill is one folder with a self-contained script, so there is nothing to build and no server to configure. Only its short description stays in the agent's context until it is needed, and results are short lines instead of JSON.
 
 ```bash
-# The skill is included in the workspace
-# Just use it - no installation needed!
+git clone https://github.com/seo-bandwagon/wayback-mcp-server.git
+mkdir -p ~/.claude/skills
+cp -r wayback-mcp-server/skills/wayback ~/.claude/skills/
 ```
 
-**Example commands:**
-```bash
-# Check if a URL is archived
-node ~/.openclaw/workspace/skills/wayback/scripts/wayback.js check "https://example.com"
-
-# List snapshots
-node ~/.openclaw/workspace/skills/wayback/scripts/wayback.js snapshots "https://example.com" --limit 10
-
-# Compare two points in time
-node ~/.openclaw/workspace/skills/wayback/scripts/wayback.js compare "https://example.com" \
-  --from 20230101000000 --to 20231231000000
-```
+Then ask as usual, for example "what did example.com say in June 2020?" For other agents, copy the folder to where they look for skills. Use the MCP server below for apps that cannot run commands. The two share their cache, rate limits and request log.
 
 ### Option 2: Claude Desktop (MCP Server)
 
@@ -97,7 +87,7 @@ The Internet Archive sometimes refuses page reads from automated tools, or is do
 
 ## Example Usage
 
-### With Claude/OpenClaw
+### With Claude
 
 Once configured, you can ask:
 
@@ -108,27 +98,28 @@ Once configured, you can ask:
 - "What URLs have been archived for example.com?"
 - "Find all archived blog posts on moz.com"
 
-### CLI Examples
+### Command Line
+
+The skill's script also works by hand:
 
 ```bash
-# Check availability
-node wayback.js check "https://seobandwagon.com"
-# Output: available: true, timestamp: 20251209071137
+cd wayback-mcp-server/skills/wayback/scripts
 
-# Get snapshots from 2023
-node wayback.js snapshots "https://moz.com" --year 2023 --limit 10
+# List the commands, or one command's options
+node wayback.mjs help
+node wayback.mjs help snapshots
 
-# Get content with SEO metadata
-node wayback.js content "https://example.com" --latest
+# Closest capture to a date
+node wayback.mjs check example.com --timestamp 2020-06-01
 
-# Compare two versions
-node wayback.js compare "https://example.com" --from 20230101000000 --to 20231201000000
+# One capture a year
+node wayback.mjs snapshots example.com --collapse yearly
 
-# Get all archived URLs for a domain
-node wayback.js urls "example.com" --limit 50
+# What changed between two dates
+node wayback.mjs compare example.com 2023-01-01 2023-12-31
 
-# Bulk check multiple URLs
-node wayback.js bulk-check "https://a.com" "https://b.com" "https://c.com"
+# Archived pages of a site, as the MCP tool's full JSON
+node wayback.mjs urls example.com --limit 50 --json
 ```
 
 ## Use Cases
@@ -179,7 +170,6 @@ Every request, and the archive's answer, is written to `requests-YYYY-MM.jsonl` 
 
 ## Related Projects
 
-- [OpenClaw](https://github.com/openclaw/openclaw) - AI assistant framework with native Wayback skill
 - [Model Context Protocol](https://modelcontextprotocol.io) - The protocol this server implements
 - [Internet Archive](https://archive.org) - Data source for historical snapshots
 - [Common Crawl](https://commoncrawl.org) - Second source for page content

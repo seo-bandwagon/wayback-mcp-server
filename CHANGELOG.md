@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Agent skill in `skills/wayback`: a self-contained script with a command for every tool and short text results; `--json` gives the full result
 - Request log: every request and the Archive's answer, in monthly files next to the cache
 - `wayback_usage_report` summarizes the log: volume, refusals with the reason given, and how busy the server was before each
 - When the Internet Archive refuses page reads or does not answer, pages are read from Common Crawl instead; every result names its `source`, and `source` chooses one archive
@@ -28,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- README no longer describes an OpenClaw skill and a `wayback.js` that were never in this repository
 - `wayback_analyze_changes` reports the dates of the captures it read, not the ones the index named
 - Truncated site URL results no longer end in two broken rows, and set `truncated`; `wayback_research_domain` failed on them
 - An end date includes that whole day; it used to stop at midnight as the day began

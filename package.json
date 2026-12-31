@@ -5,13 +5,15 @@
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "wayback-mcp": "dist/index.js"
+    "wayback-mcp": "dist/index.js",
+    "wayback": "dist/cli.js"
   },
   "scripts": {
     "build": "npx tsc",
+    "build:skill": "node scripts/build-skill.mjs",
     "start": "node dist/index.js",
     "dev": "npx tsc --watch",
-    "test": "npm run build && node --test --test-timeout=30000 tests/errors.test.mjs tests/tools.test.mjs tests/usage.test.mjs tests/commoncrawl.test.mjs"
+    "test": "npm run build && node --test --test-timeout=30000 tests/errors.test.mjs tests/tools.test.mjs tests/usage.test.mjs tests/commoncrawl.test.mjs tests/cli.test.mjs"
   },
   "keywords": [
     "mcp",
@@ -48,6 +50,7 @@
   "devDependencies": {
     "@types/diff": "^5.2.3",
     "@types/node": "^25.2.3",
+    "esbuild": "0.28.2",
     "typescript": "^5.3.3"
   },
   "engines": {

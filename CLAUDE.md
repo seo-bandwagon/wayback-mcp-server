@@ -7,6 +7,7 @@ MCP (Model Context Protocol) server for the Internet Archive's Wayback Machine. 
 - [Project Overview](#project-overview)
 - [Quick Start](#quick-start)
 - [Architecture](#architecture)
+- [Command Line and Skill](#command-line-and-skill)
 - [MCP Tools](#mcp-tools)
 - [Configuration](#configuration)
 - [Code Patterns](#code-patterns)
@@ -49,6 +50,9 @@ npm run dev
 ```
 src/
 ├── index.ts              # Entry point, MCP server setup
+├── cli.ts                # Entry point, command line
+├── cli/run.ts            # Commands; options come from the MCP tools' schemas
+├── cli/format.ts         # Short text results
 ├── tools/index.ts        # Tool definitions and handlers
 ├── types/index.ts        # Zod schemas and TypeScript types
 ├── api/
@@ -95,6 +99,13 @@ Every request to the Archive must go through `client.get()` or `client.getCdx()`
 - When both archives fail, the error is the Archive's, with Common Crawl's in `details.commonCrawl`.
 - Pages are found by a binary search of a crawl's `cluster.idx`. Its lookup server (`index.commoncrawl.org`) is used only for the list of crawls: it is overloaded and blocks heavy users.
 - `wayback_research_domain` does not use the fallback.
+
+## Command Line and Skill
+
+`skills/wayback/` is an agent skill: `SKILL.md` and `scripts/wayback.mjs`, one file with its dependencies built in so the folder can be copied anywhere. `src/cli/run.ts` maps each command to an MCP tool and calls that tool's handler, so limits, cache, log and options are the same.
+
+- After changing anything in `src/`, or the version or a dependency, run `npm run build:skill` and commit the result. A test fails when it is out of date.
+- A new tool needs a command in `COMMANDS`; a test checks this too.
 
 ## MCP Tools
 
