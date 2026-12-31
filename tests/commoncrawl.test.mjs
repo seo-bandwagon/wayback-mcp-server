@@ -324,6 +324,9 @@ test('a page is decoded by its declared character set', () => {
   const read = (body, http) => readWarcRecord(warc(PAGE_URL, body, { http }), PAGE_URL).html;
   assert.equal(read(Buffer.from('caf\xe9', 'latin1'), 'Content-Type: text/html; charset=iso-8859-1'), 'café');
   assert.match(read(Buffer.from('<meta charset="windows-1252">\x93caf\xe9\x94', 'latin1'), 'Content-Type: text/html'), /“café”/);
+  // All 32 bytes that Latin-1 and windows-1252 read differently, under the label most old pages use
+  assert.equal(read(Buffer.from(Array.from({ length: 32 }, (_, i) => 0x80 + i)), 'Content-Type: text/html; charset=iso-8859-1'),
+    '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ');
   assert.equal(read('café', 'Content-Type: text/html; charset=nonsense'), 'café');
   assert.match(read('<meta charset="utf-16">café', 'Content-Type: text/html'), /café$/);
   assert.equal(read('\ufeffcafé', 'Content-Type: text/html; charset=iso-8859-1'), 'café');
