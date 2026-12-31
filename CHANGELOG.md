@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Agent skill in `skills/wayback`: a self-contained script with a command for every tool and short text results; `--json` gives the full result
+- `model` option on every tool that sends requests: the Archive requires AI agents to name their model in the User-Agent
 - Request log: every request and the Archive's answer, in monthly files next to the cache
 - `wayback_usage_report` summarizes the log: volume, refusals with the reason given, and how busy the server was before each
 - When the Internet Archive refuses page reads or does not answer, pages are read from Common Crawl instead; every result names its `source`, and `source` chooses one archive
@@ -18,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Rate limits hold for all sessions on one computer together; each session used to have its own
-- After a bot-traffic block, that kind of request is paused for all sessions for an hour
+- After a bot-traffic block, that kind of request is paused for all sessions for an hour, and twice as long after each further block, up to a day
+- After an ordinary 429, everything sent to the Archive stops for all sessions for at least a minute; it used to be retried after 2 and 4 seconds
 - An archived page is fetched once and shared by every tool
 - The cache is one file per entry, so sessions no longer erase each other's; the old `cache.json` is not used
 - Failed calls set `isError`; requests time out after 60 seconds

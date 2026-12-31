@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { mkdirSync } from 'fs';
 import { dirname, join } from 'path';
 import { RateLimiter, type Endpoint } from '../utils/rate-limiter.js';
@@ -20,9 +21,10 @@ const REPLY_CHARS = 1000;
 // Only this much of a failed reply is searched for those words; it can be any archived page
 const REPLY_SCAN_CHARS = 30000;
 
-// User-Agent format: ToolName/Version (description; contact)
+// The Archive requires the tool, its version and, for AI agents, the model
 // See: https://archive.org/developers/bots.html
-const USER_AGENT = `wayback-mcp-server/${VERSION} (MCP Server for Claude; SEO research; https://github.com/seo-bandwagon/wayback-mcp-server)`;
+const userAgent = (model = 'AI agent, model not given') =>
+  `wayback-mcp-server/${VERSION} (${model}; SEO research; https://github.com/seo-bandwagon/wayback-mcp-server)`;
 
 // Common Crawl: page data, and the list of crawls. Pages are never looked up on its index server.
 const CRAWL_DATA = 'https://data.commoncrawl.org/';
@@ -48,6 +50,7 @@ export class WaybackClient {
   private readonly dir: string;
   private readonly rateLimiter: RateLimiter;
   private readonly cache: Cache;
+  private readonly model = new AsyncLocalStorage<string | undefined>();
 
   // Base URLs for different Wayback Machine APIs
   readonly AVAILABILITY_API = 'https://archive.org/wayback/available';
@@ -68,6 +71,11 @@ export class WaybackClient {
       console.error(`Cannot use ${this.dir}:`, error instanceof Error ? error.message : error);
     }
     this.cache.initialize();
+  }
+
+  /** Name this model in every request that `run` sends */
+  asModel<T>(model: string | undefined, run: () => T): T {
+    return this.model.run(model, run);
   }
 
   getCache(): Cache {
@@ -105,14 +113,14 @@ export class WaybackClient {
         reply: outcome === 'ok' ? undefined : this.readable(reply)
       });
 
+      // Retrying a refusal cannot help and adds to the traffic
+      if (outcome === 'blocked') throw this.blockedError(endpoint, await this.rateLimiter.pauseAfterBlock(endpoint));
+      if (outcome === 'rate_limited') throw this.rateLimitedError(await this.rateLimiter.pauseAfterRateLimit(retryAfterMs));
+
+      if (outcome === 'ok' || outcome === 'archived_error' || outcome === 'not_found') await this.rateLimiter.clearBlocks(endpoint);
       if (outcome === 'ok') return reply;
 
-      if (outcome === 'blocked') {
-        // Retrying cannot help and adds to the traffic
-        throw this.blockedError(endpoint, await this.rateLimiter.pauseAfterBlock(endpoint));
-      }
-
-      const retryable = outcome === 'rate_limited' || outcome === 'unavailable' ||
+      const retryable = outcome === 'unavailable' ||
         outcome === 'network_error' || (outcome === 'http_error' && status! >= 500);
       const waitTime = retryAfterMs ?? Math.pow(2, attempt) * 1000;
       if (!retryable || attempt >= MAX_ATTEMPTS || waitTime > MAX_RETRY_AFTER_MS) {
@@ -135,7 +143,7 @@ export class WaybackClient {
       if (reply.outcome === 'ok') return reply;
 
       if (reply.outcome === 'blocked') {
-        const until = await this.rateLimiter.pauseAfterBlock('commoncrawl', CRAWL_REFUSED_PAUSE_MS);
+        const until = await this.rateLimiter.pause('commoncrawl', CRAWL_REFUSED_PAUSE_MS);
         throw this.crawlPausedError(until, ERROR_CODES.BLOCKED);
       }
       if (reply.outcome === 'unavailable' || reply.outcome === 'rate_limited') {
@@ -143,7 +151,7 @@ export class WaybackClient {
           await this.sleep(CRAWL_RETRY_MS);
           continue;
         }
-        throw this.crawlPausedError(await this.rateLimiter.pauseAfterBlock('commoncrawl', CRAWL_BUSY_PAUSE_MS));
+        throw this.crawlPausedError(await this.rateLimiter.pause('commoncrawl', CRAWL_BUSY_PAUSE_MS));
       }
       throw new WaybackApiError({
         code: reply.outcome === 'timeout' ? ERROR_CODES.TIMEOUT : ERROR_CODES.API_ERROR,
@@ -176,7 +184,7 @@ export class WaybackClient {
 
     try {
       const response = await fetch(url, {
-        headers: { 'User-Agent': USER_AGENT, ...(range && { Range: `bytes=${range.start}-${range.end}` }) },
+        headers: { 'User-Agent': userAgent(this.model.getStore()), ...(range && { Range: `bytes=${range.start}-${range.end}` }) },
         signal: AbortSignal.timeout(timeoutMs)
       });
       status = response.status;
@@ -279,7 +287,7 @@ export class WaybackClient {
   private async send(url: string): Promise<Reply> {
     try {
       const response = await fetch(url, {
-        headers: { 'User-Agent': USER_AGENT, 'Accept': 'application/json, text/html, */*' },
+        headers: { 'User-Agent': userAgent(this.model.getStore()), 'Accept': 'application/json, text/html, */*' },
         signal: AbortSignal.timeout(TIMEOUT_MS)
       });
       // A refusal is still a refusal when its text gets lost on the way
@@ -311,6 +319,17 @@ export class WaybackClient {
   private throwIfPaused(endpoint: Endpoint): void {
     const pausedUntil = this.rateLimiter.pausedUntil(endpoint);
     if (pausedUntil) throw this.blockedError(endpoint, pausedUntil);
+    const limitedUntil = this.rateLimiter.limitedUntil();
+    if (limitedUntil) throw this.rateLimitedError(limitedUntil);
+  }
+
+  private rateLimitedError(nextTry: number): WaybackApiError {
+    return new WaybackApiError({
+      code: ERROR_CODES.RATE_LIMITED,
+      message: 'The Internet Archive is rate limiting requests (HTTP 429). Everything sent to it is stopped for all sessions; ' +
+        `the next try is allowed after ${new Date(nextTry).toISOString()}.`,
+      details: { status: 429 }
+    });
   }
 
   private blockedError(endpoint: Endpoint, nextTry: number): WaybackApiError {
@@ -327,12 +346,6 @@ export class WaybackClient {
     const { outcome, status, retryAfterMs } = reply;
     const when = retryAfterMs !== null ? `in ${Math.ceil(retryAfterMs / 1000)} seconds` : 'later';
     switch (outcome) {
-      case 'rate_limited':
-        return new WaybackApiError({
-          code: ERROR_CODES.RATE_LIMITED,
-          message: `The Wayback Machine is rate limiting requests (HTTP 429). Try again ${when}.`,
-          details: { status }
-        });
       case 'unavailable':
         return new WaybackApiError({
           code: ERROR_CODES.API_ERROR,

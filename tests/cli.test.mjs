@@ -155,6 +155,13 @@ test('a page read during a pause asks only Common Crawl', async () => {
   assert.equal(urls.length, 1);
 });
 
+async function blockedServer() {
+  const s = await server();
+  stub(() => new Response(BLOCK_PAGE, { status: 429 }));
+  await run(['snapshots', PAGE_URL, '--model', 'claude-opus-5-6'], s.client);
+  return s;
+}
+
 test('usage starts with what works and what is paused', async () => {
   const s = await server();
   stub(() => new Response(BLOCK_PAGE, { status: 429 }));
@@ -162,6 +169,7 @@ test('usage starts with what works and what is paused', async () => {
   const { text } = await run(['usage'], s.client);
   assert.match(text, /^page reads \(content, .*\): PAUSED until .* UTC \(now .* UTC\)$/m);
   assert.match(text, /^lists \(snapshots, .*\): working$/m);
+  assert.match((await run(['usage'], (await blockedServer()).client)).text, /N15/, 'the code the Archive asks for');
 });
 
 test('a thinned list says so, and rows of the same second name their page', async () => {

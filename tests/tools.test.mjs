@@ -138,7 +138,7 @@ test('snapshot counts stop at the first refusal', async () => {
   const s = await server();
   const urls = stub((url) => isCdx(url) ? new Response('slow down', { status: 429 }) : available(true));
   const r = await s.run('wayback_bulk_check', { urls: ['a.com', 'b.com', 'c.com'], includeSnapshotCount: true });
-  assert.equal(urls.filter(isCdx).length, 3);
+  assert.equal(urls.filter(isCdx).length, 1);
   assert.equal(r.archivedCount, 3);
   assert.ok(r.results.every((x) => /count/i.test(x.error)));
 });

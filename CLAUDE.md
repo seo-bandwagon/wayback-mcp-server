@@ -283,7 +283,13 @@ Conservative limits respecting archive.org policies:
 
 The limits hold for all sessions on one computer together: every open Claude session runs its own copy of this server, and they share `limits.json`. The limiter waits when a limit is reached.
 
-After a `BLOCKED` reply that endpoint is paused for all sessions for one hour, then one new try is allowed. Common Crawl gets one retry after 5 seconds on HTTP 503 or 429, then a 10-minute pause; HTTP 403 or a refused connection pauses it for 24 hours. This is about the download host; when the list of crawls cannot be fetched, the one shipped in `crawl-list.ts` is used and nothing is paused.
+The Archive publishes no numbers. Its staff gave EDGI's `wayback` client hard limits of 30 index queries and 600 page reads a minute, and said that a 429 should stop everything for 60 seconds; carrying on gets the address blocked.
+
+After an ordinary 429, everything sent to the Archive stops for all sessions for 60 seconds, or longer if `Retry-After` says so. After a `BLOCKED` reply that endpoint is paused for one hour, then one new try is allowed; each further block in a row doubles the pause, up to 24 hours, and an answer resets it.
+
+The User-Agent names the model, which the Archive requires of AI agents. It comes from the `model` option that every tool but the usage report has.
+
+ Common Crawl gets one retry after 5 seconds on HTTP 503 or 429, then a 10-minute pause; HTTP 403 or a refused connection pauses it for 24 hours. This is about the download host; when the list of crawls cannot be fetched, the one shipped in `crawl-list.ts` is used and nothing is paused.
 
 ### Request Log
 
@@ -307,8 +313,8 @@ TTL-based caching with automatic cleanup:
 Exponential backoff with smart retry decisions:
 - Max 3 attempts, 60-second timeout each; a timeout is not retried
 - Backoff: 2, then 4 seconds, or the reply's `Retry-After` up to 60 seconds
-- Blocked: fail immediately (no retry)
-- 429/503: Wait and retry
+- Blocked or 429: fail immediately and pause (no retry)
+- 503: Wait and retry
 - 404: Fail immediately (no retry)
 - 5xx: Retry with backoff
 
@@ -368,7 +374,7 @@ Code: NOT_FOUND
 ```
 Code: RATE_LIMITED
 ```
-- Automatic retry with backoff kicks in
+- Nothing is sent to the Archive until the time in the message
 - Run `wayback_usage_report` to see how much was sent and what was refused
 
 **Blocked**

@@ -151,14 +151,21 @@ Environment variables (all optional):
 
 ## Rate Limiting
 
-The server implements conservative rate limiting to respect archive.org:
+The Internet Archive [asks automated tools](https://archive.org/developers/bots.html) to identify themselves, space out their requests and honor `429 Too Many Requests`, but publishes no numbers. The best known come from [EDGI's `wayback` client](https://github.com/edgi-govdata-archiving/wayback/releases/tag/v0.5.1), whose maintainers got them from Archive staff: at most 30 index queries and 600 page reads a minute. This server stays well below them:
 
 - Availability checks: 15/minute
 - CDX queries: 10/minute
 - Content fetches: 5/minute
 - Common Crawl: 1/second
 
-These hold for all sessions on one computer together. If the Archive blocks the server as suspected bot traffic, that kind of request is paused for an hour instead of being retried. Common Crawl is paused for 10 minutes when it is overloaded, and for 24 hours when it refuses.
+These hold for all sessions on one computer together. A refused request is never retried:
+
+- **Rate limited** (an ordinary 429): everything sent to the Archive stops for a minute, or for as long as its `Retry-After` header asks.
+- **Blocked** as suspected bot traffic: that kind of request stops for an hour, and twice as long after each further block, up to a day. The Archive can block a network that sent very little. To have it reviewed, email info@archive.org as the refusal says; `wayback_usage_report` shows its text.
+
+AI agents must also name their model, so every tool that sends requests takes a `model` option for the User-Agent.
+
+Common Crawl is paused for 10 minutes when it is overloaded, and for 24 hours when it refuses.
 
 ## Request Log
 

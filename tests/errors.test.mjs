@@ -33,32 +33,102 @@ test('research stops at the first block and says so', async () => {
   assert.match(r.notes.join(' '), /suspected bot traffic/);
 });
 
-test('an ordinary 429 is retried, then reported as RATE_LIMITED', async () => {
+/** Run with the clock moved on */
+async function later(ms, run) {
+  const real = Date.now;
+  Date.now = () => real() + ms;
+  try { return await run(); } finally { Date.now = real; }
+}
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+test('an ordinary 429 stops every session and every kind of request for a minute, without a retry', async () => {
   const s = await server();
-  const urls = stub(() => new Response('slow down', { status: 429 }));
+  const other = await server(s.dir);
+  const urls = stub((_, n) => n === 0 ? new Response('slow down', { status: 429 }) : new Response(PAGE, { status: 200 }));
   const { error } = await content(s);
   assert.equal(error.code, 'RATE_LIMITED');
-  assert.match(error.message, /429/);
-  assert.equal(urls.length, 3);
-  assert.deepEqual(s.waits, [2000, 4000]);
-});
+  assert.match(error.message, /429.*next try is allowed after \d{4}-/);
+  assert.deepEqual(s.waits, []);
 
-test('Retry-After sets the wait', async () => {
-  const s = await server();
-  stub((_, n) => n === 0
-    ? new Response('', { status: 429, headers: { 'Retry-After': '7' } })
-    : new Response(PAGE, { status: 200 }));
-  assert.deepEqual((await content(s)).metadata.h1, ['Main heading']);
-  assert.deepEqual(s.waits, [7000]);
-});
-
-test('a long Retry-After fails at once instead of retrying early', async () => {
-  const s = await server();
-  const urls = stub(() => new Response('', { status: 429, headers: { 'Retry-After': '3600' } }));
-  const { error } = await content(s);
-  assert.equal(error.code, 'RATE_LIMITED');
-  assert.match(error.message, /3600/);
+  for (const [name, args] of [['wayback_get_snapshots', { url: PAGE_URL }], ['wayback_check_availability', { url: PAGE_URL }]]) {
+    assert.equal((await other.run(name, args)).error.code, 'RATE_LIMITED', name);
+  }
+  await later(59 * 1000, () => content(other));
   assert.equal(urls.length, 1);
+  await later(61 * 1000, async () => assert.deepEqual((await content(other)).metadata.h1, ['Main heading']));
+  assert.equal(urls.length, 2);
+});
+
+test('Retry-After lengthens the stop, but never shortens it', async () => {
+  for (const [header, seconds] of [['7', 60], ['3600', 3600], ['99999999', 24 * 3600]]) {
+    const s = await server();
+    stub(() => new Response('', { status: 429, headers: { 'Retry-After': header } }));
+    const started = Date.now();
+    await content(s);
+    const stop = (s.client.getRateLimiter().limitedUntil() - started) / 1000;
+    assert.ok(stop >= seconds && stop < seconds + 5, `${header}: ${stop}`);
+  }
+});
+
+test('the usage report names a rate limit\'s end, and does not call it a block', async () => {
+  const s = await server();
+  stub(() => new Response('slow down', { status: 429 }));
+  await content(s);
+  const { content: reads } = (await s.run('wayback_usage_report', {})).endpoints;
+  assert.equal(reads.pausedByBlock, false);
+  assert.ok(Date.parse(reads.nextTry) > Date.now());
+});
+
+test('each block in a row doubles the pause, up to a day; an answer starts it over', async () => {
+  const s = await server();
+  let answer = false;
+  stub(() => answer ? new Response(PAGE, { status: 200 }) : new Response(BLOCK_PAGE, { status: 429 }));
+  let now = 0;
+  const pauseAfterNext = () => later(now, async () => {
+    await content(s);
+    const pause = s.client.getRateLimiter().pausedUntil('content') - Date.now();
+    now += pause + MINUTE;
+    return Math.round(pause / HOUR);
+  });
+  const pauses = [];
+  for (let i = 0; i < 7; i++) pauses.push(await pauseAfterNext());
+  assert.deepEqual(pauses, [1, 2, 4, 8, 16, 24, 24]);
+
+  answer = true;
+  await later(now, () => content(s));
+  answer = false;
+  await later(now + MINUTE, async () => {
+    await s.run('wayback_get_snapshot_content', { url: PAGE_URL, timestamp: TS2 });
+    assert.equal(Math.round((s.client.getRateLimiter().pausedUntil('content') - Date.now()) / HOUR), 1);
+  });
+});
+
+test('two requests refused at the same time count as one block', async () => {
+  const s = await server();
+  let bothSent;
+  const sent = new Promise((resolve) => { bothSent = resolve; });
+  const urls = stub(async (_, n) => { if (n === 1) bothSent(); await sent; return new Response(BLOCK_PAGE, { status: 429 }); });
+  await Promise.all([content(s), s.run('wayback_get_snapshot_content', { url: PAGE_URL, timestamp: TS2 })]);
+  assert.equal(urls.length, 2);
+  assert.equal(Math.round((s.client.getRateLimiter().pausedUntil('content') - Date.now()) / HOUR), 1);
+});
+
+test('requests name the model that asked, as the Archive requires', async () => {
+  const s = await server();
+  const agents = [];
+  globalThis.fetch = async (_, init) => { agents.push(init.headers['User-Agent']); await new Promise((r) => setTimeout(r, 5)); return new Response(PAGE, { status: 200 }); };
+  const read = (timestamp, model) => s.run('wayback_get_snapshot_content', { url: PAGE_URL, timestamp, model });
+  await Promise.all([read(TS, 'claude-opus-5-6'), read(TS2, 'claude-haiku-5-5')]);
+  await read('20190101000000');
+  assert.match(agents[0], /^wayback-mcp-server\/[\d.]+ \(claude-opus-5-6; .*https:\/\/github\.com\//);
+  assert.match(agents[1], /\(claude-haiku-5-5; /);
+  assert.match(agents[2], /model not given/);
+
+  const bad = await read('20200101000000', 'x\r\nCookie: a');
+  assert.equal(bad.error.code, 'INVALID_INPUT');
+  assert.equal(agents.length, 3);
+  for (const t of s.tools) assert.equal('model' in t.inputSchema.properties, t.name !== 'wayback_usage_report', t.name);
 });
 
 test('a served page returns its text and headings', async () => {

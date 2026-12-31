@@ -50,7 +50,7 @@ export function usage(r: ReturnType<typeof usageReport>): string {
       return `${KINDS[e]}: ${until ? `PAUSED until ${minute(until)} (now ${minute(Date.now())})` : 'working'}`;
     }),
     `${r.requests.total} requests to the Internet Archive in ${r.period.days} days${r.requests.total > 0 ? `: ${outcomes(r.requests.byOutcome)}` : ''}`,
-    ...r.refusals.map(x => `${x.outcome} from ${minute(x.time)}: ${x.url}\n  before it: ${x.requestsInMinuteBefore} requests in a minute, ${x.requestsInHourBefore} in an hour, ${x.requestsInDayBefore} in a day\n  ${(x.reply ?? '').slice(0, 200)}`)
+    ...r.refusals.map(x => `${x.outcome} from ${minute(x.time)}: ${x.url}\n  before it: ${x.requestsInMinuteBefore} requests in a minute, ${x.requestsInHourBefore} in an hour, ${x.requestsInDayBefore} in a day\n  ${x.reply ?? ''}`)
   );
 }
 

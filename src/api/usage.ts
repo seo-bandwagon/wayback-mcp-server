@@ -45,7 +45,8 @@ export function usageReport(client: WaybackClient, days: number) {
   for (const endpoint of ['availability', 'cdx', 'content', 'commoncrawl'] as Endpoint[]) {
     const own = recent.filter(r => r.endpoint === endpoint);
     const pausedUntil = client.getRateLimiter().pausedUntil(endpoint);
-    if (own.length === 0 && !pausedUntil) continue;
+    const nextTry = pausedUntil ?? (endpoint === 'commoncrawl' ? null : client.getRateLimiter().limitedUntil());
+    if (own.length === 0 && !nextTry) continue;
     endpoints[endpoint] = {
       requests: own.length,
       byOutcome: countBy(own, r => r.outcome),
@@ -54,7 +55,7 @@ export function usageReport(client: WaybackClient, days: number) {
       lastSuccess: own.filter(r => r.outcome === 'ok').at(-1)?.t ?? null,
       lastRefusal: own.filter(isRefusal).at(-1)?.t ?? null,
       pausedByBlock: pausedUntil !== null,
-      nextTry: pausedUntil ? new Date(pausedUntil).toISOString() : undefined
+      nextTry: nextTry ? new Date(nextTry).toISOString() : undefined
     };
   }
 

@@ -42,6 +42,11 @@ const UsageReportSchema = z.object({
   days: z.number().min(1).max(365).optional().default(7)
 });
 
+// It becomes part of an HTTP header
+const ModelSchema = z.object({
+  model: z.string().regex(/^[\w.:/@-]{1,80}$/, 'model must be a model ID, such as claude-opus-5-6').optional()
+});
+
 export interface Tool {
   name: string;
   description: string;
@@ -66,6 +71,11 @@ const SOURCE_PROPERTY = {
   type: 'string',
   enum: ['auto', 'wayback', 'commoncrawl'],
   description: 'Archive to read from. auto (default): the Wayback Machine, or Common Crawl\'s copy when the Internet Archive refuses or does not answer. The result\'s source and note say which one served it and how far it is from the date asked for.'
+};
+
+const MODEL_PROPERTY = {
+  type: 'string',
+  description: 'The model ID you run as, such as claude-opus-5-6. The Internet Archive requires AI agents to name their model; it is sent in the User-Agent.'
 };
 
 export function createTools(client: WaybackClient): { tools: Tool[]; handlers: Map<string, ToolHandler> } {
@@ -430,11 +440,17 @@ export function createTools(client: WaybackClient): { tools: Tool[]; handlers: M
     }
   ];
 
+  for (const tool of tools) {
+    if (tool.name !== 'wayback_usage_report') tool.inputSchema.properties.model = MODEL_PROPERTY;
+  }
+
   // Register handlers. Every call is logged, and every error comes back the same way.
   function register<S extends z.ZodTypeAny>(name: string, schema: S, run: (params: z.output<S>) => unknown): void {
     handlers.set(name, (args) => client.log.track<ToolResult>(name, async () => {
       try {
-        const result = await run(schema.parse(args));
+        const { model } = ModelSchema.parse(args);
+        const params = schema.parse(args);
+        const result = await client.asModel(model, () => run(params));
         const failedCount = (result as { failedCount?: number }).failedCount;
         return { text: JSON.stringify(result, null, 2), code: failedCount ? 'CHECKS_FAILED' : undefined };
       } catch (error) {
